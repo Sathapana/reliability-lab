@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'win32'",
@@ -12,10 +12,10 @@ resolution-markers = [
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'emscripten'",
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'win32'",
-    "python_full_version < '3.11.5' and sys_platform == 'win32'",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'emscripten'",
-    "python_full_version < '3.11.5' and sys_platform == 'emscripten'",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.11.5' and sys_platform == 'win32'",
+    "python_full_version < '3.11.5' and sys_platform == 'emscripten'",
     "python_full_version < '3.11.5' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 
@@ -295,14 +295,14 @@ version = "1.3.3"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'win32'",
-    "python_full_version < '3.11.5' and sys_platform == 'win32'",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'emscripten'",
-    "python_full_version < '3.11.5' and sys_platform == 'emscripten'",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.11.5' and sys_platform == 'win32'",
+    "python_full_version < '3.11.5' and sys_platform == 'emscripten'",
     "python_full_version < '3.11.5' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" } },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/58/01/1253e6698a07380cd31a736d248a3f2a50a7c88779a1813da27503cadc2a/contourpy-1.3.3.tar.gz", hash = "sha256:083e12155b210502d0bca491432bb04d56dc3432f95a979b429f2848c3dbe880", size = 13466174, upload-time = "2025-07-26T12:03:12.549Z" }
 wheels = [
@@ -395,7 +395,7 @@ resolution-markers = [
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" } },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/83/5a/a55177dd22553a277388e8a1b3220e92de91bacb28356cdc73caa240121d/contourpy-1.4.0.tar.gz", hash = "sha256:20156f5a1ac4f8ce02656e39a61e82164a3d359796dc8026f75b062783d500e1", size = 13323726, upload-time = "2026-09-11T19:05:05.808Z" }
 wheels = [
@@ -638,7 +638,7 @@ wheels = [
 
 [[package]]
 name = "evalica"
-version = "0.4.2"
+version = "0.4.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
@@ -647,16 +647,18 @@ dependencies = [
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ae/ee/3c247aa094cfeb7d036a550f550c63cf500fe1e21127c7e5847160290228/evalica-0.4.2.tar.gz", hash = "sha256:f96c7872e89d82cc0661239ac1244745f34679dd594ff899d4bf0e00ba2b811c", size = 62622, upload-time = "2026-04-25T15:01:51.386Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/14/4a/324a7979cfbc843635a05b8da911194dfdf7c4fdfb545e0a87266f306039/evalica-0.4.3.tar.gz", hash = "sha256:559f798c221399f5464f18c48c4270d66aa84aad48c460a19d1f1d48022eaba6", size = 58700, upload-time = "2026-11-21T10:48:02.153Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/43/49/1782f50167c39f5f2956502815e1bb9d6a80ffe472ba1122878436490067/evalica-0.4.2-cp38-abi3-macosx_10_12_x86_64.whl", hash = "sha256:6abbe80eed80a3884aaf97318e6518815223768614fe87129452bdfe6e26a694", size = 392704, upload-time = "2026-04-25T15:01:37.31Z" },
-    { url = "https://files.pythonhosted.org/packages/78/45/b1feb5a0e00eeae4e2715f95723c5aa8817d16fc5f48a48af8af6caccc51/evalica-0.4.2-cp38-abi3-macosx_11_0_arm64.whl", hash = "sha256:628a602f1d4c915ef48fd60705dd29f2b375f8849140a6485ab8aa91acb43160", size = 366975, upload-time = "2026-04-25T15:01:39.171Z" },
-    { url = "https://files.pythonhosted.org/packages/e5/bd/d73de5c4686178c6be09692484e5d970fce13b17f37e770d667cdc675918/evalica-0.4.2-cp38-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:7458213578ca0e15ee6c914bc33c4b85a2f8dc3a688837c89942c24b0219c533", size = 404686, upload-time = "2026-04-25T15:01:40.684Z" },
-    { url = "https://files.pythonhosted.org/packages/8e/54/3f11e95fdae4cdd5536aa140c855a71319861b1baaddd2436031d5f06f07/evalica-0.4.2-cp38-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:0e2859b82a901315fae92f7da9175ac2c4f79a7a56cd410f0932ea72442bfcdd", size = 432959, upload-time = "2026-04-25T15:01:42.128Z" },
-    { url = "https://files.pythonhosted.org/packages/95/b1/a151a0dddd5d92c43b4eba471484e2298559fbdfd7106af5b8b6ec20d468/evalica-0.4.2-cp38-abi3-manylinux_2_5_i686.manylinux1_i686.whl", hash = "sha256:65f8111e4c6ffde30ed3a0911fed2c7be4b0011f29a0d8f313f9b823f90d39eb", size = 451162, upload-time = "2026-04-25T15:01:44.461Z" },
-    { url = "https://files.pythonhosted.org/packages/89/7c/3db882ae74b5689f92e700d1e205eb805979a3bba9fac929977e798297b9/evalica-0.4.2-cp38-abi3-musllinux_1_1_aarch64.whl", hash = "sha256:fe465ef8f01fe820c0e717388f0451049191cf005818cf6edc112b9d879e561e", size = 580736, upload-time = "2026-04-25T15:01:46.237Z" },
-    { url = "https://files.pythonhosted.org/packages/8e/eb/942f07e6d108c22e4dd224f8563d3408708bd033f3d2f9d89237777bfa01/evalica-0.4.2-cp38-abi3-musllinux_1_1_x86_64.whl", hash = "sha256:ca62cff289139aaf8a1484d43348a8c600fa776c12ba1e8c9731c586ba39e16d", size = 635556, upload-time = "2026-04-25T15:01:47.979Z" },
-    { url = "https://files.pythonhosted.org/packages/39/10/2916aebbac1227784d8bb934522ab31445dd1a7d6ddef239fab79d7131ce/evalica-0.4.2-cp38-abi3-win_amd64.whl", hash = "sha256:95930c1f52c5a53ca3a62c11c0d390f5e41b411517aba8b78cde5194a26c7de5", size = 279322, upload-time = "2026-04-25T15:01:49.565Z" },
+    { url = "https://files.pythonhosted.org/packages/17/52/b6e16e994a41af9918b10673369c2cea6f60b009cd512a3eb6da3e8551fc/evalica-0.4.3-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:798251cb855762882b1a0eb9b73523486cffadc9fe2d893fae654e2d22cb7577", size = 394072, upload-time = "2026-11-21T10:47:47.611Z" },
+    { url = "https://files.pythonhosted.org/packages/a0/bc/75776ded129e8cc0dd01a95c708df6ef105683aeb201b6eb931e61aaea46/evalica-0.4.3-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:95024abc4ce19a840923ad32b29e98bce93cf107016b095a00f831da5e870123", size = 371156, upload-time = "2026-11-21T10:47:49.333Z" },
+    { url = "https://files.pythonhosted.org/packages/90/b0/be2dffefe7952db22d51e4fc50fb1169e8326202aa5bd29213901b67a8cf/evalica-0.4.3-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:b33240b55a3cb2f48efb49cd2f711af671e6e0309de3fb0ae9d4c0a5fcdfec07", size = 406154, upload-time = "2026-11-21T10:47:50.769Z" },
+    { url = "https://files.pythonhosted.org/packages/0e/27/1efa37aa7c66c0966c89aa0035a799ff55ed14621386535542e78b932e2b/evalica-0.4.3-cp310-abi3-manylinux2014_i686.manylinux_2_17_i686.whl", hash = "sha256:6864f7e699d6a55c7416629396e20c6b512db01f177167fd1837d42746dc8250", size = 420785, upload-time = "2026-11-21T10:47:52.177Z" },
+    { url = "https://files.pythonhosted.org/packages/99/5e/cbc3db96912c5312b390e448a7eb833af5f983178942e383b6d6f6827985/evalica-0.4.3-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:077948de80c1e53116bc41b8f8c2668bf72b4cc19bee43ac5c6ced6bfdeaf7f3", size = 438835, upload-time = "2026-11-21T10:47:53.699Z" },
+    { url = "https://files.pythonhosted.org/packages/36/8e/80a85f437d69c65917c04905ac0019180401fa893fd96ad9802a6a0ef9db/evalica-0.4.3-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:55601bb7e7de2e6604626ff2913ed0143d1765dd2687ccead8d3a43459258497", size = 583311, upload-time = "2026-11-21T10:47:55.038Z" },
+    { url = "https://files.pythonhosted.org/packages/48/fb/0a265b19616a79e9d0447a030eec03af0762ddeedd38881a0f8aaba6085b/evalica-0.4.3-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:3d11d4d1c282c9786e6c02f4bdd347466347262d55719625ede044d6f80e4ecd", size = 640954, upload-time = "2026-11-21T10:47:56.425Z" },
+    { url = "https://files.pythonhosted.org/packages/1c/ad/17098263c3b39ac86d16e9caee251d28576cc87277a6033fef71bcb7aaae/evalica-0.4.3-cp310-abi3-win32.whl", hash = "sha256:7cd726f9c86e24d35f8233e2f390dd55c0509590e2891dcff8410b2ce81047c3", size = 259428, upload-time = "2026-11-21T10:47:58.062Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/f8/3716479148d205453083fe19b3c3f9bac0d93ae5625d4d6702f80415f549/evalica-0.4.3-cp310-abi3-win_amd64.whl", hash = "sha256:704b24e7999bbeed9eaa435986b09627fc505eac42e16b0b1870f26e62bb6288", size = 285915, upload-time = "2026-11-21T10:47:59.422Z" },
+    { url = "https://files.pythonhosted.org/packages/60/44/3430d7d77996e7929568146fc780c6eee3fe80469d4ef15f09862954eff4/evalica-0.4.3-cp310-abi3-win_arm64.whl", hash = "sha256:56aac7d66c4925d273dc99b97b0fcf6308c70afadaac72b3797d535747e7eef2", size = 253420, upload-time = "2026-11-21T10:48:00.825Z" },
 ]
 
 [[package]]
@@ -1579,10 +1581,10 @@ version = "2.4.6"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'win32'",
-    "python_full_version < '3.11.5' and sys_platform == 'win32'",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'emscripten'",
-    "python_full_version < '3.11.5' and sys_platform == 'emscripten'",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.11.5' and sys_platform == 'win32'",
+    "python_full_version < '3.11.5' and sys_platform == 'emscripten'",
     "python_full_version < '3.11.5' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/d0/ad/fed0499ce6a338d2a03ebae59cd15093910c8875328855781952abf6c2fe/numpy-2.4.6.tar.gz", hash = "sha256:f3a3570c4a2a16746ac2c31a7c7c7b0c186b95ce902e33db6f28094ed7387dda", size = 20735807, upload-time = "2026-05-18T23:37:14.07Z" }
@@ -2067,8 +2069,8 @@ resolution-markers = [
     "python_full_version < '3.11.5' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "markdown", marker = "python_full_version < '3.11.5'" },
-    { name = "pyyaml", marker = "python_full_version < '3.11.5'" },
+    { name = "markdown" },
+    { name = "pyyaml" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/f3/fe/ac50ee24a80a1b344e643f6fb626063cc7041b978cd1dd9a7f9963ae1cd1/pymdown_extensions-12.3.tar.gz", hash = "sha256:a7f2a4e0bc60c6e6babfa7922cfb3b01cd640eb00fb208f3c582e12bae00ea67", size = 870532, upload-time = "2026-10-14T22:40:43.252Z" }
 wheels = [
@@ -2094,8 +2096,8 @@ resolution-markers = [
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "markdown", marker = "python_full_version >= '3.11.5'" },
-    { name = "pyyaml", marker = "python_full_version >= '3.11.5'" },
+    { name = "markdown" },
+    { name = "pyyaml" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/fc/68/6da10ec6620ea74b621437f2d20df2e96f1c44dc3976c7136de4ebd0cc68/pymdown_extensions-13.1.2.tar.gz", hash = "sha256:724701395585d027fb18a6ad3377636570bac4f2917ed809f06cbc811d7e60bb", size = 902399, upload-time = "2026-11-20T18:44:39.775Z" }
 wheels = [
@@ -2362,6 +2364,7 @@ wheels = [
 [[package]]
 name = "reliability-lab"
 source = { editable = "." }
+default-groups = ["dev", "interop", "parity"]
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -2553,14 +2556,14 @@ version = "1.17.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'win32'",
-    "python_full_version < '3.11.5' and sys_platform == 'win32'",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'emscripten'",
-    "python_full_version < '3.11.5' and sys_platform == 'emscripten'",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.11.5' and sys_platform == 'win32'",
+    "python_full_version < '3.11.5' and sys_platform == 'emscripten'",
     "python_full_version < '3.11.5' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" } },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7a/97/5a3609c4f8d58b039179648e62dd220f89864f56f7357f5d4f45c29eb2cc/scipy-1.17.1.tar.gz", hash = "sha256:95d8e012d8cb8816c226aef832200b1d45109ed4464303e997c5b13122b297c0", size = 30573822, upload-time = "2026-02-23T00:26:24.851Z" }
 wheels = [
@@ -2642,7 +2645,7 @@ resolution-markers = [
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" } },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7e/74/66de6258867beb2ef08f35f9f2ac017a52cacd5081714d239ff1a442d458/scipy-1.18.1.tar.gz", hash = "sha256:52c4b7422442aba924d03ad4019852b08a92e64ea187b933135687bfe2747307", size = 30781235, upload-time = "2026-08-21T23:28:50.599Z" }
 wheels = [
