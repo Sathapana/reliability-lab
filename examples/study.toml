@@ -1,0 +1,27 @@
+# Example TOML study specification for reliability-lab CLI
+# Run: reliability-lab evaluate examples/study.toml ratings.csv
+
+[study]
+measurement = "ordinal"
+values = [1, 2, 3, 4, 5]
+coders = ["rater_id"]
+design = "human_panel"
+missing_policies = ["as_missing", "sensitivity"]
+
+[columns]
+unit = "unit_id"
+rater = "rater_id"
+value = "value"
+status = "status"
+
+[bootstrap]
+scheme = "units"
+method = "bca"
+confidence = 0.95
+n_resamples = 500
+seed = 7
+
+[gate]
+min_alpha = 0.65
+min_low = 0.50
+strict = false

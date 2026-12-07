@@ -82,6 +82,11 @@ interop = [
 sim = [
     "matplotlib>=3.8",
 ]
+# Documentation site (MkDocs Material + mkdocstrings).
+docs = [
+    "mkdocs-material>=9.5",
+    "mkdocstrings[python]>=0.27",
+]
 
 [tool.uv]
 default-groups = ["dev", "parity", "interop"]
@@ -109,6 +114,7 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "NPY", "RUF"]
 [tool.mypy]
 strict = true
 python_version = "3.11"
+mypy_path = "tests"
 files = ["src", "tests", "simulations", "examples"]
 
 [[tool.mypy.overrides]]
@@ -126,8 +132,8 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# The repo root, so tests can import the simulations harness.
-pythonpath = ["."]
+# The repo root and tests/, so test subpackages can import helpers and simulations.
+pythonpath = [".", "tests"]
 addopts = ["-ra", "--strict-markers"]
 markers = [
     "parity: compares against third-party reference implementations (test-only dependencies)",

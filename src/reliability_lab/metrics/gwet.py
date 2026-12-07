@@ -20,20 +20,28 @@ import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
 from scipy import sparse, stats
 
+from reliability_lab._io import (
+    _arrow_safe,
+    _fmt,
+    _header,
+    _jsonable,
+    _render_result_markdown,
+    _seed,
+)
+from reliability_lab._sample import StudySample
 from reliability_lab.alpha import Distance
 from reliability_lab.exceptions import BootstrapWarning, DesignError
 from reliability_lab.inference import (
     METHODS,
     ON_UNDEFINED,
     UNITS_NOTE,
-    StudySample,
     _interval_warnings,
     _resolve_level,
     bca_interval,
@@ -53,10 +61,6 @@ from reliability_lab.report import (
     Provenance,
     RecordedWarning,
     _append_warnings_and_notes,
-    _arrow_safe,
-    _fmt,
-    _header,
-    _jsonable,
     _matrix_dict,
     _warning_dicts,
     emit,
@@ -593,13 +597,7 @@ class GwetResult:
             raise DesignError(f"alpha_min must be finite, got {alpha_min}")
 
         sample = self._sample
-        seed = (
-            int(random_state.integers(0, 2**31 - 1))
-            if isinstance(random_state, np.random.Generator)
-            else int(np.random.SeedSequence().generate_state(1)[0]) % (2**31 - 1)
-            if random_state is None
-            else int(random_state)
-        )
+        seed = _seed(random_state)
         recorded: list[RecordedWarning] = []
         notes: list[str] = []
 
@@ -694,7 +692,6 @@ class GwetResult:
             n_resamples=n_resamples,
             seed=seed,
             alpha_min=alpha_min,
-            experimental=False,
             n_clusters=n_clusters,
             design=self.design,
             measurement=f"{self.measurement} ({self.coefficient_name})",
@@ -758,6 +755,34 @@ class GwetResult:
         self.to_json(out / "result.json")
         return out
 
+    def to_markdown(self, path: str | os.PathLike[str] | None = None) -> str:
+        """Render a GitHub-Flavored Markdown summary of Gwet's AC1/AC2."""
+        return _render_result_markdown(
+            f"Gwet's Agreement ({self.design})",
+            {
+                "design": self.design,
+                "weights": self.weights_name,
+                "coders": len(self.coders),
+                "units": self.coverage.n_units,
+            },
+            self.to_frame(),
+            warnings=self.warnings,
+            notes=self.notes,
+            path=path,
+        )
+
+    def plot_forest(
+        self,
+        *,
+        mode: Literal["light", "dark"] = "light",
+        path: str | os.PathLike[str] | None = None,
+        ax: Any = None,
+    ) -> Any:
+        """Render a policy forest plot (requires ``plot`` extra)."""
+        from reliability_lab.plots import plot_policy_forest
+
+        return plot_policy_forest(self, mode=mode, path=path, ax=ax)
+
     def summary(self) -> str:
         """Plain-text report of Gwet's AC1/AC2 across all declared missing-data policies."""
         c = self.coverage
@@ -796,3 +821,15 @@ def gwet(
 ) -> GwetResult:
     """Compute Gwet's AC1 (nominal) or AC2 (weighted) for a :class:`ReliabilityStudy`."""
     return study.gwet(weights=weights, confidence=confidence)
+
+
+__all__ = [
+    "GWET_WEIGHT_NAMES",
+    "GwetComputation",
+    "GwetEstimate",
+    "GwetResult",
+    "compute_gwet",
+    "gwet",
+    "gwet_weight_matrix",
+    "resolve_gwet_weights",
+]

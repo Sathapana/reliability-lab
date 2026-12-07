@@ -1,0 +1,571 @@
+{
+  "schema": "reliability-lab/alpha-result",
+  "schema_version": 1,
+  "reliability_lab_version": "0.7.0",
+  "provenance": {
+    "versions": {
+      "reliability_lab": "0.7.0",
+      "python": "3.12.6",
+      "numpy": "2.5.4",
+      "scipy": "1.18.1",
+      "pandas": "3.1.0"
+    },
+    "platform": "Windows-11-10.0.26300-SP0",
+    "created_at": "2026-12-07T11:18:39+00:00",
+    "ratings_fingerprint": "1965aecb6b822b8531cf6f3fcd72e0470bb8490748aff2cc378542cacb44db95",
+    "n_rows": 18,
+    "declarations": {
+      "measurement": "ordinal",
+      "values": [
+        1,
+        2,
+        3
+      ],
+      "coders": [
+        "rater_id"
+      ],
+      "design": "human_panel",
+      "missing_policies": [
+        "as_missing",
+        "sensitivity"
+      ],
+      "abstain_as": null,
+      "inapplicable_as": null,
+      "retries": null
+    },
+    "split": null,
+    "trace": null,
+    "units": null,
+    "gaps": [
+      "No status column: every row was taken as observed, so failed attempts cannot be told apart from ratings.",
+      "No group_id: units are treated as independent in resampling and splits."
+    ]
+  },
+  "design": "human_panel",
+  "measurement": "ordinal",
+  "values": [
+    1,
+    2,
+    3
+  ],
+  "coders": [
+    "rater_id"
+  ],
+  "missing_policies": [
+    "as_missing",
+    "sensitivity"
+  ],
+  "abstain_as": null,
+  "inapplicable_as": null,
+  "estimates": {
+    "as_missing": {
+      "estimate": "as_missing",
+      "policy": "as_missing",
+      "alpha": 0.8403910903910904,
+      "d_o": 8.055555555555555,
+      "d_e": 50.470588235294116,
+      "observed_agreement": 0.7777777777777778,
+      "n_pairable_values": 18,
+      "n_pairable_units": 6,
+      "n_unpairable_units": 0,
+      "n_imputed": 0,
+      "n_unanchored": 0,
+      "undefined_reason": null,
+      "coincidence": {
+        "values": [
+          1,
+          2,
+          3
+        ],
+        "matrix": [
+          [
+            4.0,
+            1.0,
+            0.0
+          ],
+          [
+            1.0,
+            4.0,
+            1.0
+          ],
+          [
+            0.0,
+            1.0,
+            6.0
+          ]
+        ]
+      },
+      "expected": {
+        "values": [
+          1,
+          2,
+          3
+        ],
+        "matrix": [
+          [
+            1.1764705882352942,
+            1.7647058823529411,
+            2.0588235294117645
+          ],
+          [
+            1.7647058823529411,
+            1.7647058823529411,
+            2.4705882352941178
+          ],
+          [
+            2.0588235294117645,
+            2.4705882352941178,
+            2.4705882352941178
+          ]
+        ]
+      },
+      "category_distribution": [
+        {
+          "value": 1,
+          "share": 0.2777777777777778
+        },
+        {
+          "value": 2,
+          "share": 0.3333333333333333
+        },
+        {
+          "value": 3,
+          "share": 0.3888888888888889
+        }
+      ],
+      "per_unit": [
+        {
+          "unit_id": "u0",
+          "pairable_values": 3,
+          "disagreement": 0.0,
+          "d_o_contribution": 0.0,
+          "abstained": 0,
+          "inapplicable": 0,
+          "failed": 0
+        },
+        {
+          "unit_id": "u1",
+          "pairable_values": 3,
+          "disagreement": 0.0,
+          "d_o_contribution": 0.0,
+          "abstained": 0,
+          "inapplicable": 0,
+          "failed": 0
+        },
+        {
+          "unit_id": "u2",
+          "pairable_values": 3,
+          "disagreement": 0.0,
+          "d_o_contribution": 0.0,
+          "abstained": 0,
+          "inapplicable": 0,
+          "failed": 0
+        },
+        {
+          "unit_id": "u3",
+          "pairable_values": 3,
+          "disagreement": 20.166666666666668,
+          "d_o_contribution": 3.361111111111111,
+          "abstained": 0,
+          "inapplicable": 0,
+          "failed": 0
+        },
+        {
+          "unit_id": "u4",
+          "pairable_values": 3,
+          "disagreement": 28.166666666666668,
+          "d_o_contribution": 4.694444444444445,
+          "abstained": 0,
+          "inapplicable": 0,
+          "failed": 0
+        },
+        {
+          "unit_id": "u5",
+          "pairable_values": 3,
+          "disagreement": 0.0,
+          "d_o_contribution": 0.0,
+          "abstained": 0,
+          "inapplicable": 0,
+          "failed": 0
+        }
+      ]
+    },
+    "sensitivity_pessimistic": {
+      "estimate": "sensitivity_pessimistic",
+      "policy": "sensitivity",
+      "alpha": 0.8403910903910904,
+      "d_o": 8.055555555555555,
+      "d_e": 50.470588235294116,
+      "observed_agreement": 0.7777777777777778,
+      "n_pairable_values": 18,
+      "n_pairable_units": 6,
+      "n_unpairable_units": 0,
+      "n_imputed": 0,
+      "n_unanchored": 0,
+      "undefined_reason": null,
+      "coincidence": {
+        "values": [
+          1,
+          2,
+          3
+        ],
+        "matrix": [
+          [
+            4.0,
+            1.0,
+            0.0
+          ],
+          [
+            1.0,
+            4.0,
+            1.0
+          ],
+          [
+            0.0,
+            1.0,
+            6.0
+          ]
+        ]
+      },
+      "expected": {
+        "values": [
+          1,
+          2,
+          3
+        ],
+        "matrix": [
+          [
+            1.1764705882352942,
+            1.7647058823529411,
+            2.0588235294117645
+          ],
+          [
+            1.7647058823529411,
+            1.7647058823529411,
+            2.4705882352941178
+          ],
+          [
+            2.0588235294117645,
+            2.4705882352941178,
+            2.4705882352941178
+          ]
+        ]
+      },
+      "category_distribution": [
+        {
+          "value": 1,
+          "share": 0.2777777777777778
+        },
+        {
+          "value": 2,
+          "share": 0.3333333333333333
+        },
+        {
+          "value": 3,
+          "share": 0.3888888888888889
+        }
+      ],
+      "per_unit": [
+        {
+          "unit_id": "u0",
+          "pairable_values": 3,
+          "disagreement": 0.0,
+          "d_o_contribution": 0.0,
+          "abstained": 0,
+          "inapplicable": 0,
+          "failed": 0
+        },
+        {
+          "unit_id": "u1",
+          "pairable_values": 3,
+          "disagreement": 0.0,
+          "d_o_contribution": 0.0,
+          "abstained": 0,
+          "inapplicable": 0,
+          "failed": 0
+        },
+        {
+          "unit_id": "u2",
+          "pairable_values": 3,
+          "disagreement": 0.0,
+          "d_o_contribution": 0.0,
+          "abstained": 0,
+          "inapplicable": 0,
+          "failed": 0
+        },
+        {
+          "unit_id": "u3",
+          "pairable_values": 3,
+          "disagreement": 20.166666666666668,
+          "d_o_contribution": 3.361111111111111,
+          "abstained": 0,
+          "inapplicable": 0,
+          "failed": 0
+        },
+        {
+          "unit_id": "u4",
+          "pairable_values": 3,
+          "disagreement": 28.166666666666668,
+          "d_o_contribution": 4.694444444444445,
+          "abstained": 0,
+          "inapplicable": 0,
+          "failed": 0
+        },
+        {
+          "unit_id": "u5",
+          "pairable_values": 3,
+          "disagreement": 0.0,
+          "d_o_contribution": 0.0,
+          "abstained": 0,
+          "inapplicable": 0,
+          "failed": 0
+        }
+      ]
+    },
+    "sensitivity_optimistic": {
+      "estimate": "sensitivity_optimistic",
+      "policy": "sensitivity",
+      "alpha": 0.8403910903910904,
+      "d_o": 8.055555555555555,
+      "d_e": 50.470588235294116,
+      "observed_agreement": 0.7777777777777778,
+      "n_pairable_values": 18,
+      "n_pairable_units": 6,
+      "n_unpairable_units": 0,
+      "n_imputed": 0,
+      "n_unanchored": 0,
+      "undefined_reason": null,
+      "coincidence": {
+        "values": [
+          1,
+          2,
+          3
+        ],
+        "matrix": [
+          [
+            4.0,
+            1.0,
+            0.0
+          ],
+          [
+            1.0,
+            4.0,
+            1.0
+          ],
+          [
+            0.0,
+            1.0,
+            6.0
+          ]
+        ]
+      },
+      "expected": {
+        "values": [
+          1,
+          2,
+          3
+        ],
+        "matrix": [
+          [
+            1.1764705882352942,
+            1.7647058823529411,
+            2.0588235294117645
+          ],
+          [
+            1.7647058823529411,
+            1.7647058823529411,
+            2.4705882352941178
+          ],
+          [
+            2.0588235294117645,
+            2.4705882352941178,
+            2.4705882352941178
+          ]
+        ]
+      },
+      "category_distribution": [
+        {
+          "value": 1,
+          "share": 0.2777777777777778
+        },
+        {
+          "value": 2,
+          "share": 0.3333333333333333
+        },
+        {
+          "value": 3,
+          "share": 0.3888888888888889
+        }
+      ],
+      "per_unit": [
+        {
+          "unit_id": "u0",
+          "pairable_values": 3,
+          "disagreement": 0.0,
+          "d_o_contribution": 0.0,
+          "abstained": 0,
+          "inapplicable": 0,
+          "failed": 0
+        },
+        {
+          "unit_id": "u1",
+          "pairable_values": 3,
+          "disagreement": 0.0,
+          "d_o_contribution": 0.0,
+          "abstained": 0,
+          "inapplicable": 0,
+          "failed": 0
+        },
+        {
+          "unit_id": "u2",
+          "pairable_values": 3,
+          "disagreement": 0.0,
+          "d_o_contribution": 0.0,
+          "abstained": 0,
+          "inapplicable": 0,
+          "failed": 0
+        },
+        {
+          "unit_id": "u3",
+          "pairable_values": 3,
+          "disagreement": 20.166666666666668,
+          "d_o_contribution": 3.361111111111111,
+          "abstained": 0,
+          "inapplicable": 0,
+          "failed": 0
+        },
+        {
+          "unit_id": "u4",
+          "pairable_values": 3,
+          "disagreement": 28.166666666666668,
+          "d_o_contribution": 4.694444444444445,
+          "abstained": 0,
+          "inapplicable": 0,
+          "failed": 0
+        },
+        {
+          "unit_id": "u5",
+          "pairable_values": 3,
+          "disagreement": 0.0,
+          "d_o_contribution": 0.0,
+          "abstained": 0,
+          "inapplicable": 0,
+          "failed": 0
+        }
+      ]
+    }
+  },
+  "coverage": {
+    "n_units": 6,
+    "n_ratings": 18,
+    "n_coders": 3,
+    "n_observed": 18,
+    "coding_density": 1.0,
+    "status_counts": {
+      "observed": 18,
+      "abstained": 0,
+      "inapplicable": 0,
+      "parse_error": 0,
+      "provider_error": 0
+    },
+    "per_coder": [
+      {
+        "coder": "r1",
+        "ratings": 6,
+        "observed": 6,
+        "abstained": 0,
+        "inapplicable": 0,
+        "parse_error": 0,
+        "provider_error": 0,
+        "coverage": 1.0,
+        "abstention_rate": 0.0,
+        "error_rate": 0.0,
+        "attempts": 6,
+        "retries": 0,
+        "attempt_error_rate": 0.0
+      },
+      {
+        "coder": "r2",
+        "ratings": 6,
+        "observed": 6,
+        "abstained": 0,
+        "inapplicable": 0,
+        "parse_error": 0,
+        "provider_error": 0,
+        "coverage": 1.0,
+        "abstention_rate": 0.0,
+        "error_rate": 0.0,
+        "attempts": 6,
+        "retries": 0,
+        "attempt_error_rate": 0.0
+      },
+      {
+        "coder": "r3",
+        "ratings": 6,
+        "observed": 6,
+        "abstained": 0,
+        "inapplicable": 0,
+        "parse_error": 0,
+        "provider_error": 0,
+        "coverage": 1.0,
+        "abstention_rate": 0.0,
+        "error_rate": 0.0,
+        "attempts": 6,
+        "retries": 0,
+        "attempt_error_rate": 0.0
+      }
+    ]
+  },
+  "diagnostics": {
+    "coder_agreement": {
+      "name": "coder_agreement",
+      "values": {
+        "pairs": 3,
+        "mean_exact_agreement": 0.7777777777777778,
+        "min_exact_agreement": 0.6666666666666666
+      },
+      "table": [
+        {
+          "coder_a": "r1",
+          "coder_b": "r2",
+          "shared_units": 6,
+          "exact_agreement": 0.8333333333333334
+        },
+        {
+          "coder_a": "r1",
+          "coder_b": "r3",
+          "shared_units": 6,
+          "exact_agreement": 0.8333333333333334
+        },
+        {
+          "coder_a": "r2",
+          "coder_b": "r3",
+          "shared_units": 6,
+          "exact_agreement": 0.6666666666666666
+        }
+      ],
+      "notes": [
+        "Exact agreement is the share of shared units where two coders give the same value."
+      ]
+    },
+    "category_skew": {
+      "name": "category_skew",
+      "values": {
+        "n_categories": 3,
+        "normalised_entropy": 0.991532399729883,
+        "effective_categories": 2.972221577101559,
+        "largest_value": 3,
+        "largest_share": 0.3888888888888889
+      },
+      "table": null,
+      "notes": []
+    }
+  },
+  "trace_findings": [],
+  "telemetry": null,
+  "warnings": [],
+  "notes": [
+    "Inter-coder reliability of a human panel.",
+    "No counted rating is a failed attempt, so every missing-data policy coincides."
+  ]
+}

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0
+
+Pre-1.0 hardening, modular architecture, zero-friction DX, and documentation site.
+
+- **Architecture & Decoupling**: Split `study.py`, `llm.py`, and `cli.py` into cohesive subpackages (`study/`, `llm/`, `cli/`) with zero breaking public imports; extracted shared `_io.py`, `_protocols.py` (`ReliabilityResult`, `ArrowStreamExportable`), and `_sample.py`; consolidated `_resolve_distance`/`_resolve_domain` in `alpha.py` and `_seed` in `_io.py`; added `__all__` to all internal modules; reorganized `tests/` into `unit/`, `metrics/`, `llm/`, `cli/`, `parity/`, and `golden/` with optional-dependency `importorskip` guards.
+- **Schema Cleanup & Statistical Polish**: Removed dead `BootstrapResult.experimental`; added `adjust_p_values(..., method="holm" | "fdr_bh")` and `adjust=` parameter on `ReliabilityStudy.compare()` (`ComparisonResult.p_adjust`, `ComparisonResult.adjusted_p_values`); added `plan_equivalence(...)` for TOST equivalence sample-size planning.
+- **Zero-Friction DX**: Added `RatingFrame.from_wide(...)` for items × raters matrices, canonical column auto-detection (`unit_id`/`unit`, `rater_id`/`rater`, `value`) in `RatingFrame.from_long(...)`, `reliability-lab init` TOML scaffolding, usage hints on CLI parse errors, `.to_markdown()` on all 9 Result classes, and lazy `.plot_forest()`, `.plot_coincidence()`, `.plot_influence()` methods.
+- **Performance Vectorization**: Vectorized `data.py` validation/cleaning and `llm/` (`run_agreement`, `length_bias`, `self_enhancement`, `summarize_telemetry`) hot paths.
+- **Production Hardening, Governance & Docs**: Added golden `SCHEMA_VERSION = 1` regression tests, `core-only`, `lowest-direct`, and `docs` CI jobs, SHA-pinned GitHub Actions, `.github/dependabot.yml`, `CITATION.cff`, `SECURITY.md`, `CONTRIBUTING.md`, `.pre-commit-config.yaml`; fixed `README.md` judge-bias snippet; added MkDocs Material + `mkdocstrings` documentation site (`mkdocs.yml`, `docs/quickstart.md`, `docs/cli.md`, `docs/llm-cookbook.md`, `docs/api/`) and runnable examples with automated doc-guard tests.
+
 ## 0.6.0
 
 Kappas, Intraclass Correlation Coefficients (ICC), and Generalizability Theory.

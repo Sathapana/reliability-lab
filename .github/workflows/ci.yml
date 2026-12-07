@@ -5,6 +5,13 @@ on:
     branches: ["**"]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
 jobs:
   test:
     name: ${{ matrix.os }} / py${{ matrix.python-version }}
@@ -15,8 +22,8 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install
@@ -30,6 +37,47 @@ jobs:
       - name: Test
         run: uv run pytest
 
+  core-only:
+    name: core-only (no optional extras)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          python-version: "3.11"
+      - name: Install core dependencies only
+        run: |
+          uv venv .venv-core --python 3.11
+          uv pip install --python .venv-core . pytest hypothesis
+      - name: Run core tests without optional extras
+        run: .venv-core/bin/python -m pytest -m "not parity" -p no:cacheprovider
+
+  lowest-direct:
+    name: lowest-direct / py3.11
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          python-version: "3.11"
+      - name: Install lowest-direct dependencies
+        run: uv sync --resolution lowest-direct --group dev
+      - name: Run tests on declared floors
+        run: uv run pytest -m "not parity"
+
+  docs:
+    name: docs (mkdocs strict)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          python-version: "3.12"
+      - name: Install docs group
+        run: uv sync --group docs --locked
+      - name: Build documentation
+        run: uv run --group docs mkdocs build --strict
+
   # irrCAC pins scipy==1.12.0, below this package's floor (1.15, for the bootstrap's
   # rng keyword). Its parity test only needs the point estimates, so it runs in a
   # throwaway environment with the package installed without its dependencies.
@@ -37,8 +85,8 @@ jobs:
     name: irrCAC parity (isolated)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - name: Build the isolated environment
         run: |
           uv venv .venv-irrcac --python 3.12
@@ -46,5 +94,5 @@ jobs:
           uv pip install --python .venv-irrcac --no-deps .
       - name: Run irrCAC parity
         run: >-
-          .venv-irrcac/bin/python -m pytest tests/test_parity.py -m parity -k irrcac
+          .venv-irrcac/bin/python -m pytest tests/parity/test_parity.py -m parity -k irrcac
           -p no:cacheprovider

@@ -18,6 +18,7 @@ Two decisions shape the order:
 | 0.4.0 (shipped) | Judge bias evidence | Within- and between-family alpha (3.2); unit covariates for length bias and self-enhancement (3.2); call telemetry, reduced (3.3) | Simulated same-family errors detected; fixtures for each diagnostic |
 | 0.5.0 (shipped) | Companion coefficients and plots | `metrics/` with Gwet's AC1 and AC2 (1.3); plotting extra (4.3) | Parity with irrCAC |
 | 0.6.0 (shipped) | Kappas, ICC and G-theory | `metrics/` with Conger's, Fleiss's and Cohen's kappas (1.3); `ICC(1,1)`..`ICC(3,k)` and G-theory variance components (2.1) | Parity with irrCAC (Fleiss and Conger); Shrout & Fleiss (1979) Table 2 benchmark |
+| 0.7.0 (shipped) | Pre-1.0 hardening, modular architecture and DX | Subpackage split (`study/`, `llm/`, `cli/`); golden `SCHEMA_VERSION = 1` tests; `core-only` & `lowest-direct` CI; `from_wide()`, `reliability-lab init`, `.to_markdown()`, lazy `.plot_*()`; `adjust_p_values()` & `plan_equivalence()`; MkDocs Material + `mkdocstrings` docs site; `CITATION.cff`, `SECURITY.md`, `CONTRIBUTING.md` | All CI jobs (`test`, `core-only`, `lowest-direct`, `docs`, `parity-irrcac`) pass; `mkdocs build --strict` and golden schema tests pass |
 | 1.0.0 | Human-LLM alignment and a stable release | Mixed panels; alignment averaged over individual annotators and against a consensus label (3.1); stable API; frozen report schema; coverage simulations for interval, ratio and mixed-panel data | Mixed-panel end-to-end fixture with hand-checked values; paired intervals checked against a naive loop; reports from 1.0 read back by later releases; guidance regenerated from full-size runs |
 | Research | Crossed intervals | A less conservative alternative to `two_way` (2.1) | Beats `two_way` on the coders grid |
 | Research | A calibrated paired interval | A bootstrap-t or double bootstrap for `compare()` | Holds 2.5% at the margin at 95% on the paired grid |
@@ -216,7 +217,7 @@ Reports call this "alignment with the human reference". The framing holds that h
 
 Decided 29 Oct 2026. A hosted API reference was considered and is not required for 1.0.
 
-- **Stable API.** Semantic versioning from 1.0: a name exported by `reliability_lab` (its `__all__`) is removed or changed only in a major release, after a deprecation warning for at least one minor release. Leftovers are removed before the freeze, such as `BootstrapResult.experimental`, which has always been false since 0.1.1. The README drops its "alpha" status, and the classifier moves to "Development Status :: 5 - Production/Stable".
+- **Stable API.** Semantic versioning from 1.0: a name exported by `reliability_lab` (its `__all__`) is removed or changed only in a major release, after a deprecation warning for at least one minor release. Leftovers (`BootstrapResult.experimental`) were removed in `0.7.0` ahead of the freeze. The README drops its "alpha" status, and the classifier moves to "Development Status :: 5 - Production/Stable".
 - **Frozen report schema.** JSON and Parquet reports already carry `schema_version` 1. From 1.0, 1.x releases may add fields but never remove or rename one; a change that would break a reader raises `schema_version`. Fields added before 1.0 (non-inferiority verdicts, BCa failure reasons, telemetry) are part of the frozen schema.
 - **Wider coverage simulations.** The guidance simulates nominal and 5-point ordinal data only. Before 1.0 it covers interval and ratio data, and mixed panels: the intervals on both alignment coefficients and on the gap between the LLM's average and the humans' average. Each recommendation in the guidance's "Which scheme to use" table holds or is revised.
 
@@ -254,7 +255,7 @@ At 95%, the paired intervals of `compare()` miss about 0.25 points too often per
 - [x] Non-inferiority API: one `margin` with a `test` name, read from the `confidence` interval; no separate significance parameter (29 Oct 2026).
 - [x] Study file format for the CLI: TOML, read with the standard library (29 Oct 2026).
 - [x] Arrow input moves from 0.5.0 to 0.3.0, beside the CLI (29 Oct 2026).
-- [x] 1.0 also requires a stable API, a frozen report schema and coverage simulations for interval, ratio and mixed-panel data; a hosted API reference is not required (29 Oct 2026).
+- [x] 1.0 also requires a stable API, a frozen report schema and coverage simulations for interval, ratio and mixed-panel data; an MkDocs Material + `mkdocstrings` site was added in 0.7.0 (superseding the earlier deferral on 29 Oct 2026).
 - [x] The 0.2.0 gate is revised after its first run missed it by about 0.4 points. The test's size at 95% is measured and reported, and `confidence=0.96` must hold 2.5% (30 Oct 2026).
 
 ## References

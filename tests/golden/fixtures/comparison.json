@@ -1,0 +1,337 @@
+{
+  "schema": "reliability-lab/comparison-result",
+  "schema_version": 1,
+  "reliability_lab_version": "0.7.0",
+  "provenance": {
+    "a": {
+      "versions": {
+        "reliability_lab": "0.7.0",
+        "python": "3.12.6",
+        "numpy": "2.5.4",
+        "scipy": "1.18.1",
+        "pandas": "3.1.0"
+      },
+      "platform": "Windows-11-10.0.26300-SP0",
+      "created_at": "2026-12-07T11:18:39+00:00",
+      "ratings_fingerprint": "9de92e75e68f3d0c4e6f3e80a5ed571645a4f736fc439a325a62df6764860f12",
+      "n_rows": 60,
+      "declarations": {
+        "measurement": "nominal",
+        "values": [
+          1,
+          2,
+          3
+        ],
+        "coders": [
+          "rater_id",
+          "condition_id"
+        ],
+        "design": "prompt_robustness",
+        "missing_policies": [
+          "as_missing",
+          "as_category"
+        ],
+        "abstain_as": null,
+        "inapplicable_as": null,
+        "retries": null
+      },
+      "split": null,
+      "trace": null,
+      "units": null,
+      "gaps": [
+        "No status column: every row was taken as observed, so failed attempts cannot be told apart from ratings.",
+        "No group_id: units are treated as independent in resampling and splits.",
+        "model_family is missing for some LLM rows, so coder independence cannot be fully checked.",
+        "No trace sidecar: provider, prompt hash, temperature and parser version are not recorded, so changes between configurations cannot be checked."
+      ]
+    },
+    "b": {
+      "versions": {
+        "reliability_lab": "0.7.0",
+        "python": "3.12.6",
+        "numpy": "2.5.4",
+        "scipy": "1.18.1",
+        "pandas": "3.1.0"
+      },
+      "platform": "Windows-11-10.0.26300-SP0",
+      "created_at": "2026-12-07T11:18:39+00:00",
+      "ratings_fingerprint": "b1aa54f486c1f328840900435e735ca8b3ac32cb0b4728424498cb5d477e0034",
+      "n_rows": 60,
+      "declarations": {
+        "measurement": "nominal",
+        "values": [
+          1,
+          2,
+          3
+        ],
+        "coders": [
+          "rater_id",
+          "condition_id"
+        ],
+        "design": "prompt_robustness",
+        "missing_policies": [
+          "as_missing",
+          "as_category"
+        ],
+        "abstain_as": null,
+        "inapplicable_as": null,
+        "retries": null
+      },
+      "split": null,
+      "trace": null,
+      "units": null,
+      "gaps": [
+        "No status column: every row was taken as observed, so failed attempts cannot be told apart from ratings.",
+        "No group_id: units are treated as independent in resampling and splits.",
+        "model_family is missing for some LLM rows, so coder independence cannot be fully checked.",
+        "No trace sidecar: provider, prompt hash, temperature and parser version are not recorded, so changes between configurations cannot be checked."
+      ]
+    },
+    "declarations": {
+      "margin": 0.05,
+      "test": "non_inferiority"
+    }
+  },
+  "claim": "configuration_difference",
+  "a": {
+    "condition_id": "a"
+  },
+  "b": {
+    "condition_id": "b"
+  },
+  "design": "prompt_robustness",
+  "measurement": "nominal",
+  "scheme": "units",
+  "level": "unit",
+  "strata": false,
+  "method": "percentile",
+  "confidence": 0.95,
+  "n_resamples": 30,
+  "seed": 7,
+  "alpha_min": null,
+  "n_clusters": 20,
+  "n_coders": null,
+  "test": "non_inferiority",
+  "margin": 0.05,
+  "verdicts": {
+    "as_missing": "inconclusive",
+    "as_category": "inconclusive"
+  },
+  "p_values": {
+    "as_missing": 0.7939281635421466,
+    "as_category": 0.7939281635421466
+  },
+  "p_adjust": "none",
+  "adjusted_p_values": {},
+  "differences": {
+    "as_missing": {
+      "estimate": "as_missing",
+      "point": -0.1251634584836726,
+      "low": -0.3745696214554898,
+      "high": 0.052968586156502274,
+      "n_resamples": 30,
+      "n_failed": 0,
+      "p_below_min": null,
+      "undefined_reason": null,
+      "method_used": "percentile",
+      "fallback_reason": null
+    },
+    "as_category": {
+      "estimate": "as_category",
+      "point": -0.1251634584836726,
+      "low": -0.3745696214554898,
+      "high": 0.052968586156502274,
+      "n_resamples": 30,
+      "n_failed": 0,
+      "p_below_min": null,
+      "undefined_reason": null,
+      "method_used": "percentile",
+      "fallback_reason": null
+    }
+  },
+  "arm_a": {
+    "schema": "reliability-lab/bootstrap-result",
+    "schema_version": 1,
+    "reliability_lab_version": "0.7.0",
+    "provenance": {
+      "versions": {
+        "reliability_lab": "0.7.0",
+        "python": "3.12.6",
+        "numpy": "2.5.4",
+        "scipy": "1.18.1",
+        "pandas": "3.1.0"
+      },
+      "platform": "Windows-11-10.0.26300-SP0",
+      "created_at": "2026-12-07T11:18:39+00:00",
+      "ratings_fingerprint": "9de92e75e68f3d0c4e6f3e80a5ed571645a4f736fc439a325a62df6764860f12",
+      "n_rows": 60,
+      "declarations": {
+        "measurement": "nominal",
+        "values": [
+          1,
+          2,
+          3
+        ],
+        "coders": [
+          "rater_id",
+          "condition_id"
+        ],
+        "design": "prompt_robustness",
+        "missing_policies": [
+          "as_missing",
+          "as_category"
+        ],
+        "abstain_as": null,
+        "inapplicable_as": null,
+        "retries": null
+      },
+      "split": null,
+      "trace": null,
+      "units": null,
+      "gaps": [
+        "No status column: every row was taken as observed, so failed attempts cannot be told apart from ratings.",
+        "No group_id: units are treated as independent in resampling and splits.",
+        "model_family is missing for some LLM rows, so coder independence cannot be fully checked.",
+        "No trace sidecar: provider, prompt hash, temperature and parser version are not recorded, so changes between configurations cannot be checked."
+      ]
+    },
+    "design": "prompt_robustness",
+    "measurement": "nominal",
+    "scheme": "units",
+    "level": "unit",
+    "strata": false,
+    "method": "percentile",
+    "confidence": 0.95,
+    "n_resamples": 30,
+    "seed": 7,
+    "alpha_min": null,
+    "n_clusters": 20,
+    "n_coders": null,
+    "intervals": {
+      "as_missing": {
+        "estimate": "as_missing",
+        "point": 0.9009235936188077,
+        "low": 0.7963473804680314,
+        "high": 1.0,
+        "n_resamples": 30,
+        "n_failed": 0,
+        "p_below_min": null,
+        "undefined_reason": null,
+        "method_used": "percentile",
+        "fallback_reason": null
+      },
+      "as_category": {
+        "estimate": "as_category",
+        "point": 0.9009235936188077,
+        "low": 0.7963473804680314,
+        "high": 1.0,
+        "n_resamples": 30,
+        "n_failed": 0,
+        "p_below_min": null,
+        "undefined_reason": null,
+        "method_used": "percentile",
+        "fallback_reason": null
+      }
+    },
+    "family_intervals": {},
+    "warnings": [],
+    "notes": []
+  },
+  "arm_b": {
+    "schema": "reliability-lab/bootstrap-result",
+    "schema_version": 1,
+    "reliability_lab_version": "0.7.0",
+    "provenance": {
+      "versions": {
+        "reliability_lab": "0.7.0",
+        "python": "3.12.6",
+        "numpy": "2.5.4",
+        "scipy": "1.18.1",
+        "pandas": "3.1.0"
+      },
+      "platform": "Windows-11-10.0.26300-SP0",
+      "created_at": "2026-12-07T11:18:39+00:00",
+      "ratings_fingerprint": "b1aa54f486c1f328840900435e735ca8b3ac32cb0b4728424498cb5d477e0034",
+      "n_rows": 60,
+      "declarations": {
+        "measurement": "nominal",
+        "values": [
+          1,
+          2,
+          3
+        ],
+        "coders": [
+          "rater_id",
+          "condition_id"
+        ],
+        "design": "prompt_robustness",
+        "missing_policies": [
+          "as_missing",
+          "as_category"
+        ],
+        "abstain_as": null,
+        "inapplicable_as": null,
+        "retries": null
+      },
+      "split": null,
+      "trace": null,
+      "units": null,
+      "gaps": [
+        "No status column: every row was taken as observed, so failed attempts cannot be told apart from ratings.",
+        "No group_id: units are treated as independent in resampling and splits.",
+        "model_family is missing for some LLM rows, so coder independence cannot be fully checked.",
+        "No trace sidecar: provider, prompt hash, temperature and parser version are not recorded, so changes between configurations cannot be checked."
+      ]
+    },
+    "design": "prompt_robustness",
+    "measurement": "nominal",
+    "scheme": "units",
+    "level": "unit",
+    "strata": false,
+    "method": "percentile",
+    "confidence": 0.95,
+    "n_resamples": 30,
+    "seed": 7,
+    "alpha_min": null,
+    "n_clusters": 20,
+    "n_coders": null,
+    "intervals": {
+      "as_missing": {
+        "estimate": "as_missing",
+        "point": 0.7757601351351351,
+        "low": 0.5902754770557199,
+        "high": 0.9099491939313089,
+        "n_resamples": 30,
+        "n_failed": 0,
+        "p_below_min": null,
+        "undefined_reason": null,
+        "method_used": "percentile",
+        "fallback_reason": null
+      },
+      "as_category": {
+        "estimate": "as_category",
+        "point": 0.7757601351351351,
+        "low": 0.5902754770557199,
+        "high": 0.9099491939313089,
+        "n_resamples": 30,
+        "n_failed": 0,
+        "p_below_min": null,
+        "undefined_reason": null,
+        "method_used": "percentile",
+        "fallback_reason": null
+      }
+    },
+    "family_intervals": {},
+    "warnings": [],
+    "notes": []
+  },
+  "configuration_diff": null,
+  "telemetry": null,
+  "warnings": [],
+  "notes": [
+    "Both configurations are evaluated on the same resampled units in every replicate; the interval is on the difference alpha_b - alpha_a.",
+    "Units scheme: whole units are resampled with replacement, and D_e is recomputed in every replicate. The coders are held fixed: the interval generalises to new units rated by these coders.",
+    "Non-inferiority at margin 0.05: b is non-inferior when the lower end of the 95% interval is above -0.05, a one-sided test at level 0.025. Each p-value inverts the same interval, so p < 0.025 exactly when the verdict is non_inferior. Fix the margin before looking at the results.",
+    "No trace sidecar: changes in prompt, parser or generation settings between a and b are not recorded."
+  ]
+}

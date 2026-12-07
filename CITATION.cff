@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use reliability-lab in your research or evaluation pipeline, please cite it as below."
+title: "reliability-lab: Study-design library for the reliability of LLM and human judgments"
+type: software
+authors:
+  - family-names: "Chawananon"
+    given-names: "Sathapana"
+version: "0.7.0"
+license: BSD-3-Clause
+repository-code: "https://github.com/Sathapana/reliability-lab"
+url: "https://github.com/Sathapana/reliability-lab"
+keywords:
+  - krippendorff-alpha
+  - inter-rater-reliability
+  - llm-as-a-judge
+  - evaluation
+  - bootstrap
+  - sample-size-planning
+abstract: >-
+  reliability-lab is a Python study-design library for measuring and auditing the
+  reliability of LLM-as-a-judge and human annotations, built on Krippendorff's alpha,
+  design-explicit bootstrap inference, paired non-inferiority/equivalence testing,
+  sample-size planning, and companion agreement coefficients (Gwet's AC1/AC2, kappas,
+  ICC, and Generalizability Theory).

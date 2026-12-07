@@ -1,0 +1,29 @@
+{
+  "schema": "reliability-lab/plan",
+  "schema_version": 1,
+  "reliability_lab_version": "0.7.0",
+  "goal": "minimum_alpha",
+  "generator": "krippendorff_analytical",
+  "measurement": "nominal",
+  "n_units": 70,
+  "n_coders": 2,
+  "n_values": 139,
+  "n_clusters": null,
+  "target_power": null,
+  "achieved_power": null,
+  "confidence": 0.9,
+  "significance": 0.05,
+  "parameters": {
+    "alpha_min": 0.8,
+    "smallest_prevalence": 0.25,
+    "missing": 0.0
+  },
+  "curve": null,
+  "notes": [
+    "Analytical rule derived for two-coder nominal agreement treating pairable values as independent across coders (Krippendorff, 2011, Table 1; Bloch & Kraemer, 1989)."
+  ],
+  "provenance": {
+    "reference": "Krippendorff (2011) Table 1; Bloch & Kraemer (1989) eq. 3.7",
+    "z_p": 1.6448536269514729
+  }
+}

@@ -1,6 +1,6 @@
 # Releasing
 
-Releases are published by [`.github/workflows/release.yml`](../.github/workflows/release.yml) when a version tag is pushed. The workflow uses PyPI trusted publishing, so no API token is stored anywhere.
+Releases are published by [`.github/workflows/release.yml`](https://github.com/Sathapana/reliability-lab/blob/main/.github/workflows/release.yml) when a version tag is pushed. The workflow uses PyPI trusted publishing, so no API token is stored anywhere.
 
 ## One-time setup
 

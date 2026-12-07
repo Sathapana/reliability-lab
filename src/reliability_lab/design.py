@@ -306,3 +306,12 @@ def _require_one_rating_per_coder(
             "retries='last' or retries='first_observed'; for repeated runs, add run_id to the "
             "CoderSpec."
         )
+
+
+__all__ = [
+    "SINGLE_CONFIGURATION",
+    "CoderSpec",
+    "Design",
+    "check_design",
+    "configuration_masks",
+]

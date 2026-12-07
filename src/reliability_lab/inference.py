@@ -25,20 +25,24 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, overload
 
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
 from scipy import sparse, special, stats
 
+from reliability_lab._io import _seed
+from reliability_lab._sample import EstimateInput as EstimateInput
+from reliability_lab._sample import StudySample as StudySample
 from reliability_lab.alpha import ORDINAL, Distance, compute_alpha, per_unit_coincidences
 from reliability_lab.data import preview
 from reliability_lab.exceptions import BootstrapWarning, DesignError, ReliabilityWarning
 from reliability_lab.report import (
     WARNING_CATEGORIES,
+    AdjustMethod,
     AlphaResult,
     BootstrapResult,
     ComparisonResult,
@@ -57,6 +61,7 @@ MIN_CODERS = 3
 METHODS: tuple[str, ...] = ("percentile", "bca")
 ON_UNDEFINED: tuple[str, ...] = ("nan", "percentile")
 TESTS: tuple[str, ...] = ("non_inferiority", "equivalence")
+ADJUST_METHODS: tuple[str, ...] = ("none", "holm", "fdr_bh")
 LEVELS: tuple[str, ...] = ("unit", "group")
 #: Upper bound on the floats held per batch of replicates (bounds memory use).
 BATCH_FLOATS = 10_000_000
@@ -85,44 +90,6 @@ TWO_WAY_NOTE = (
     "coders hardly differ); pairs between copies of one coder are left out. The "
     "interval generalises to new coders on new units."
 )
-
-
-@dataclass(frozen=True, eq=False)
-class EstimateInput:
-    """The coded pairable values behind one estimate: one entry per rating.
-
-    ``coder_idx`` indexes :attr:`StudySample.coder_names`.
-    """
-
-    unit_idx: IntArray
-    value_idx: IntArray
-    values: tuple[Any, ...]
-    coder_idx: IntArray
-
-
-@dataclass(frozen=True, eq=False)
-class StudySample:
-    """What resampling needs from a study: its units, coders, clusters and coded inputs.
-
-    ``unit_groups`` and ``unit_strata`` hold each unit's group and stratum label, or
-    None when the field was not declared. ``inputs`` is keyed by estimate name.
-    """
-
-    unit_labels: npt.NDArray[np.object_]
-    unit_groups: npt.NDArray[np.object_] | None
-    unit_strata: npt.NDArray[np.object_] | None
-    distance: Distance
-    inputs: Mapping[str, EstimateInput]
-    coder_names: npt.NDArray[np.object_]
-    coder_families: Mapping[Any, Any] | None = None
-
-    @property
-    def n_units(self) -> int:
-        return len(self.unit_labels)
-
-    @property
-    def n_coders(self) -> int:
-        return len(self.coder_names)
 
 
 # -- units scheme -------------------------------------------------------------------
@@ -662,6 +629,57 @@ def _rank_at_most(ordered: FloatArray, bound: float) -> float:
     return float((k + step) / (n - 1))
 
 
+@overload
+def adjust_p_values(
+    p_values: Mapping[str, float], method: AdjustMethod = "holm"
+) -> dict[str, float]: ...
+
+
+@overload
+def adjust_p_values(p_values: Sequence[float], method: AdjustMethod = "holm") -> list[float]: ...
+
+
+def adjust_p_values(
+    p_values: Mapping[str, float] | Sequence[float], method: AdjustMethod = "holm"
+) -> dict[str, float] | list[float]:
+    """Adjust p-values for multiple comparisons (``"none"``, ``"holm"``, or ``"fdr_bh"``).
+
+    Finite values are adjusted while ``NaN`` entries are preserved in place.
+    """
+    if method not in ADJUST_METHODS:
+        raise DesignError(f"adjust must be one of {list(ADJUST_METHODS)}; got {method!r}")
+    if isinstance(p_values, Mapping):
+        keys: list[str] | None = list(p_values.keys())
+        raw = [float(v) for v in p_values.values()]
+    else:
+        keys = None
+        raw = [float(v) for v in p_values]
+
+    if method == "none" or len(raw) <= 1:
+        clipped = [v if math.isnan(v) else min(1.0, max(0.0, v)) for v in raw]
+        return dict(zip(keys, clipped, strict=True)) if keys is not None else clipped
+
+    valid_idx = [i for i, v in enumerate(raw) if math.isfinite(v)]
+    out = [math.nan if math.isnan(v) else float(v) for v in raw]
+    m = len(valid_idx)
+    if m > 0:
+        ordered = sorted(valid_idx, key=lambda idx: raw[idx])
+        if method == "holm":
+            running = 0.0
+            for rank, idx in enumerate(ordered):
+                adj = min(1.0, max(0.0, raw[idx] * (m - rank)))
+                running = max(running, adj)
+                out[idx] = running
+        else:  # fdr_bh
+            running = 1.0
+            for rev_rank, idx in enumerate(reversed(ordered)):
+                rank_1based = m - rev_rank
+                adj = min(1.0, max(0.0, raw[idx] * m / rank_1based))
+                running = min(running, adj)
+                out[idx] = running
+    return dict(zip(keys, out, strict=True)) if keys is not None else out
+
+
 def bca_weights(seed: int, n_clusters: int, n_resamples: int) -> npt.NDArray[np.int64]:
     """Cluster weights of the BCa resamples (n x clusters).
 
@@ -861,7 +879,6 @@ def bootstrap(
         n_resamples=n_resamples,
         seed=seed,
         alpha_min=alpha_min,
-        experimental=False,
         n_clusters=n_clusters,
         design=result.design,
         measurement=result.measurement,
@@ -1109,9 +1126,12 @@ def compare(
     on_undefined: str = "nan",
     margin: float | None = None,
     test: str | None = None,
+    adjust: AdjustMethod = "none",
 ) -> ComparisonResult:
     """Paired intervals on alpha_b - alpha_a; see :meth:`ReliabilityStudy.compare`."""
     _check_options(n_resamples, confidence, method, None, on_undefined)
+    if adjust not in ADJUST_METHODS:
+        raise DesignError(f"adjust must be one of {list(ADJUST_METHODS)}; got {adjust!r}")
     margin = _check_test(margin, test)
     sample_a, sample_b = result_a._sample, result_b._sample
     if sample_a is None or sample_b is None:
@@ -1188,11 +1208,14 @@ def compare(
 
     verdicts: dict[str, str] = {}
     p_values: dict[str, float] = {}
+    adjusted_p_values: dict[str, float] = {}
     if test is not None and margin is not None:
         for name, interval in differences.items():
             bca = bca_params.get(name) if interval.method_used == "bca" else None
             verdicts[name] = verdict(test, margin, interval)
             p_values[name] = decision_p_value(test, margin, interval, confidence, bca)
+        if adjust != "none":
+            adjusted_p_values = adjust_p_values(p_values, adjust)
 
     recorded.extend(_interval_warnings(differences, n_resamples))
     within = " within strata" if strata else ""
@@ -1204,6 +1227,12 @@ def compare(
     )
     if test is not None:
         notes += (_test_note(test, margin, confidence),)
+        if adjust != "none":
+            notes += (
+                f"Adjusted p-values ({adjust}) control multiplicity across the "
+                f"{len(p_values)} reported missing-data policies; verdicts still read the "
+                "declared confidence interval directly.",
+            )
 
     def arm(res: AlphaResult, ints: dict[str, Interval]) -> BootstrapResult:
         return BootstrapResult(
@@ -1215,7 +1244,6 @@ def compare(
             n_resamples=n_resamples,
             seed=seed,
             alpha_min=None,
-            experimental=False,
             n_clusters=plan_a.n_clusters,
             design=res.design,
             measurement=res.measurement,
@@ -1242,6 +1270,8 @@ def compare(
         test=test,
         verdicts=verdicts,
         p_values=p_values,
+        p_adjust=adjust,
+        adjusted_p_values=adjusted_p_values,
     )
 
 
@@ -1323,19 +1353,6 @@ def _resolve_level(sample: StudySample, level: str | None) -> tuple[str, str | N
     return level, None
 
 
-def _seed(random_state: int | np.random.Generator | None) -> int:
-    """The integer seed behind the resamples, so every result can be reproduced."""
-    if random_state is None:
-        return int(np.random.default_rng().integers(0, 2**63 - 1))
-    if isinstance(random_state, np.random.Generator):
-        return int(random_state.integers(0, 2**63 - 1))
-    if isinstance(random_state, bool) or not isinstance(random_state, int | np.integer):
-        raise TypeError(f"random_state must be an int, a Generator or None; got {random_state!r}")
-    if random_state < 0:
-        raise DesignError("random_state must be non-negative")
-    return int(random_state)
-
-
 def _interval_warnings(
     intervals: Mapping[str, Interval], n_resamples: int, replicates: bool = True
 ) -> list[RecordedWarning]:
@@ -1382,3 +1399,35 @@ def _interval_warnings(
                 )
             )
     return found
+
+
+__all__ = [
+    "ADJUST_METHODS",
+    "LEVELS",
+    "METHODS",
+    "MIN_CODERS",
+    "ON_UNDEFINED",
+    "SCHEMES",
+    "TESTS",
+    "ClusterPlan",
+    "EstimateInput",
+    "StudySample",
+    "adjust_p_values",
+    "bca_interval",
+    "bca_parameters",
+    "bca_parts",
+    "bca_weights",
+    "bootstrap",
+    "cluster_coincidences",
+    "cluster_plan",
+    "coder_jackknife",
+    "compare",
+    "decision_p_value",
+    "draw_weights",
+    "kalpha_distribution",
+    "kalpha_pool",
+    "percentile_interval",
+    "replicate_alphas",
+    "verdict",
+    "with_fallback",
+]

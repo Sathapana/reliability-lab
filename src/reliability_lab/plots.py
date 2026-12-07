@@ -457,3 +457,13 @@ def plot_coder_influence(
 
     _save_if_requested(fig, path, t)
     return fig  # type: ignore[no-any-return]
+
+
+__all__ = [
+    "TOKENS",
+    "CoincidenceView",
+    "PlotMode",
+    "plot_coder_influence",
+    "plot_coincidence",
+    "plot_policy_forest",
+]

@@ -5,14 +5,15 @@ from __future__ import annotations
 import hashlib
 import importlib
 import math
-from collections.abc import Hashable, Iterable
+from collections.abc import Hashable, Iterable, Sequence
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
+from reliability_lab._protocols import ArrowStreamExportable
 from reliability_lab.exceptions import SchemaError
 
 
@@ -74,9 +75,32 @@ def _is_missing(x: Any) -> bool:
     return isinstance(x, float | np.floating) and math.isnan(float(x))
 
 
+def _auto_column(
+    df: pd.DataFrame,
+    explicit: Hashable | None,
+    param: str,
+    candidates: tuple[str, ...],
+) -> Hashable:
+    if explicit is not None:
+        return explicit
+    matches = [c for c in candidates if c in df.columns]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise SchemaError(
+            f"multiple canonical columns found for {param} ({matches}); pass {param}=... explicitly"
+        )
+    raise SchemaError(
+        f"missing required argument {param}=... (no canonical column {list(candidates)} found in "
+        f"table columns {list(df.columns)})"
+    )
+
+
 def _clean_column(series: pd.Series[Any]) -> npt.NDArray[Any]:
     """Copy a Series to a numpy array, turning pd.NA / pd.NaT into None."""
     if isinstance(series.dtype, pd.api.extensions.ExtensionDtype):
+        if pd.api.types.is_numeric_dtype(series.dtype) and not series.isna().any():
+            return np.asarray(series.to_numpy(copy=True))
         return np.array([None if _is_missing(v) else _plain(v) for v in series], dtype=object)
     arr = np.asarray(series.to_numpy(copy=True))
     if arr.dtype == object:
@@ -92,12 +116,6 @@ def canonical_text(x: Any) -> str:
     if isinstance(x, float) and x.is_integer():
         return str(int(x))
     return str(x)
-
-
-class ArrowStreamExportable(Protocol):
-    """A table that exports an Arrow stream: a polars DataFrame, DuckDB relation, pyarrow Table."""
-
-    def __arrow_c_stream__(self, requested_schema: object | None = None) -> object: ...
 
 
 def _as_pandas(df: object) -> pd.DataFrame:
@@ -149,11 +167,11 @@ def _arrow_to_pandas(table: Any) -> pd.DataFrame:
 def fingerprint_rows(columns: dict[str, Iterable[Any]]) -> str:
     """sha256 over rows of named columns, independent of row order."""
     names = list(columns)
-    texts = [[canonical_text(v) for v in col] for col in columns.values()]
+    texts = [list(map(canonical_text, col)) for col in columns.values()]
     rows = sorted("\x1f".join(parts) for parts in zip(*texts, strict=True))
     digest = hashlib.sha256("\x1f".join(names).encode("utf-8"))
-    for row in rows:
-        digest.update(b"\n" + row.encode("utf-8"))
+    if rows:
+        digest.update(b"\n" + "\n".join(rows).encode("utf-8"))
     return digest.hexdigest()
 
 
@@ -189,9 +207,9 @@ class RatingFrame:
         cls,
         df: pd.DataFrame | ArrowStreamExportable,
         *,
-        unit: Hashable,
-        rater: Hashable,
-        value: Hashable,
+        unit: Hashable | None = None,
+        rater: Hashable | None = None,
+        value: Hashable | None = None,
         status: Hashable | None = None,
         group: Hashable | None = None,
         stratum: Hashable | None = None,
@@ -207,13 +225,14 @@ class RatingFrame:
     ) -> RatingFrame:
         """Validate a long-form table and map its columns to canonical fields.
 
-        Each keyword names the column of ``df`` that holds that field. ``unit``,
-        ``rater`` and ``value`` are required. Without ``status`` every row must
-        carry a value and is recorded as observed. Pass a status column whenever
-        abstentions or failed attempts exist. ``attempt`` numbers the retries of
-        one call (1, 2, ...); a study then declares which attempt counts. Optional
-        telemetry fields (``prompt_tokens``, ``completion_tokens``, ``latency_ms``,
-        ``cost``) record per-attempt non-negative resource metrics.
+        Each keyword names the column of ``df`` that holds that field. If ``unit``,
+        ``rater`` or ``value`` are omitted, canonical column names (``unit_id``/``unit``,
+        ``rater_id``/``rater``, ``value``) are auto-detected unambiguously. Without
+        ``status`` every row must carry a value and is recorded as observed. Pass a
+        status column whenever abstentions or failed attempts exist. ``attempt`` numbers
+        the retries of one call (1, 2, ...); a study then declares which attempt counts.
+        Optional telemetry fields (``prompt_tokens``, ``completion_tokens``,
+        ``latency_ms``, ``cost``) record per-attempt non-negative resource metrics.
 
         ``df`` is a pandas DataFrame, or any table that exports an Arrow stream
         (a polars DataFrame, DuckDB relation or pyarrow Table). Arrow tables are
@@ -221,6 +240,9 @@ class RatingFrame:
         are copied, not shared.
         """
         df = _as_pandas(df)
+        unit = _auto_column(df, unit, "unit", ("unit_id", "unit"))
+        rater = _auto_column(df, rater, "rater", ("rater_id", "rater"))
+        value = _auto_column(df, value, "value", ("value",))
         mapping: dict[str, Hashable | None] = {
             "unit_id": unit,
             "rater_id": rater,
@@ -315,6 +337,76 @@ class RatingFrame:
                 _require_constant_within(data[is_llm], "model_family", "model_id")
 
         return cls(data, declared | {"status"}, implicit_status=status is None)
+
+    @classmethod
+    def from_wide(
+        cls,
+        df: pd.DataFrame | ArrowStreamExportable,
+        *,
+        unit: Hashable | None = None,
+        raters: Sequence[Hashable] | None = None,
+        rater_name: str = "rater_id",
+        drop_missing: bool = True,
+    ) -> RatingFrame:
+        """Build a :class:`RatingFrame` from a wide items x raters matrix.
+
+        Parameters
+        ----------
+        df:
+            A pandas DataFrame or Arrow table with one row per unit and one column per
+            rater.
+        unit:
+            Optional column name holding unit identifiers. When omitted, ``df.index``
+            is used.
+        raters:
+            Optional subset of columns to treat as rater columns. Defaults to all
+            columns other than ``unit``.
+        rater_name:
+            Name of the melted rater column passed internally (default ``"rater_id"``).
+        drop_missing:
+            When True (default), missing cells (``None`` / ``NaN`` / ``pd.NA``) are
+            dropped as unrated pairs instead of failing validation.
+        """
+        frame = _as_pandas(df)
+        if unit is not None:
+            if unit not in frame.columns:
+                raise SchemaError(
+                    f"unit column {unit!r} not in table; available columns: {list(frame.columns)}"
+                )
+            unit_series = frame[unit]
+            value_cols = [c for c in frame.columns if c != unit] if raters is None else list(raters)
+        else:
+            if frame.index.has_duplicates:
+                raise SchemaError(
+                    "wide DataFrame index has duplicate unit labels; pass unit=<column> or use "
+                    "unique unit IDs in the index"
+                )
+            unit_series = pd.Series(frame.index, index=frame.index)
+            value_cols = list(frame.columns) if raters is None else list(raters)
+
+        missing_cols = [c for c in value_cols if c not in frame.columns]
+        if missing_cols:
+            raise SchemaError(
+                f"rater columns {preview(missing_cols)} not in table; available: "
+                f"{list(frame.columns)}"
+            )
+        if len(value_cols) < 2:
+            raise SchemaError("wide ratings table needs at least two rater columns")
+
+        work = frame[value_cols].copy()
+        unit_col = "__rl_unit__"
+        while unit_col in work.columns or unit_col == rater_name:
+            unit_col = f"_{unit_col}"
+        work[unit_col] = unit_series.to_numpy()
+        melted = work.melt(
+            id_vars=[unit_col],
+            value_vars=value_cols,
+            var_name=rater_name,
+            value_name="value",
+        )
+        if drop_missing:
+            melted = melted.loc[~melted["value"].isna()].reset_index(drop=True)
+        return cls.from_long(melted, unit=unit_col, rater=rater_name, value="value")
 
     def __len__(self) -> int:
         return len(self._data)
@@ -412,7 +504,10 @@ def _validate_nonneg_numeric(
 ) -> pd.Series[Any]:
     """Validate optional non-negative finite numbers; preserve nulls as None."""
     present = ~raw.isna()
-    is_bool = np.array([isinstance(v, bool | np.bool_) for v in raw], dtype=bool)
+    if pd.api.types.is_numeric_dtype(raw.dtype) and not pd.api.types.is_bool_dtype(raw.dtype):
+        is_bool = np.zeros(len(raw), dtype=bool)
+    else:
+        is_bool = np.array([isinstance(v, bool | np.bool_) for v in raw], dtype=bool)
     numeric = pd.to_numeric(raw, errors="coerce")
     arr = numeric.to_numpy(dtype=float, na_value=np.nan)
     ok = (~present) | ((~is_bool) & np.isfinite(arr) & (arr >= 0.0))
@@ -424,14 +519,22 @@ def _validate_nonneg_numeric(
         raise SchemaError(
             f"{field} (column {column!r}) must be a {desc}; {len(bad)} rows are not {preview(bad)}"
         )
+    present_arr = present.to_numpy(dtype=bool)
     if whole:
-        out = np.array(
-            [None if _is_missing(arr[i]) else int(arr[i]) for i in range(len(arr))],
-            dtype=object,
-        )
-        return pd.Series(out, index=index, dtype=object)
-    out_f = np.array(
-        [None if _is_missing(arr[i]) else float(arr[i]) for i in range(len(arr))],
-        dtype=object,
-    )
-    return pd.Series(out_f, index=index, dtype=object)
+        obj = np.where(present_arr, np.rint(arr).astype(np.int64).astype(object), None)
+        return pd.Series(obj, index=index, dtype=object)
+    obj_f = np.where(present_arr, arr.astype(object), None)
+    return pd.Series(obj_f, index=index, dtype=object)
+
+
+__all__ = [
+    "ERROR_STATUSES",
+    "FIELDS",
+    "TELEMETRY_FIELDS",
+    "ArrowStreamExportable",
+    "RatingFrame",
+    "Status",
+    "canonical_text",
+    "fingerprint_rows",
+    "preview",
+]

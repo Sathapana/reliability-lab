@@ -30,12 +30,20 @@ import numpy.typing as npt
 import pandas as pd
 from scipy import sparse, stats
 
+from reliability_lab._io import (
+    _arrow_safe,
+    _fmt,
+    _header,
+    _jsonable,
+    _render_result_markdown,
+    _seed,
+)
+from reliability_lab._sample import StudySample
 from reliability_lab.exceptions import BootstrapWarning, DesignError
 from reliability_lab.inference import (
     METHODS,
     ON_UNDEFINED,
     UNITS_NOTE,
-    StudySample,
     _interval_warnings,
     _resolve_level,
     bca_interval,
@@ -55,10 +63,6 @@ from reliability_lab.report import (
     Provenance,
     RecordedWarning,
     _append_warnings_and_notes,
-    _arrow_safe,
-    _fmt,
-    _header,
-    _jsonable,
     _warning_dicts,
     emit,
 )
@@ -845,13 +849,7 @@ class ICCResult:
             raise DesignError(f"alpha_min must be finite, got {alpha_min}")
 
         sample = self._sample
-        seed = (
-            int(random_state.integers(0, 2**31 - 1))
-            if isinstance(random_state, np.random.Generator)
-            else int(np.random.SeedSequence().generate_state(1)[0]) % (2**31 - 1)
-            if random_state is None
-            else int(random_state)
-        )
+        seed = _seed(random_state)
         recorded: list[RecordedWarning] = []
         notes: list[str] = []
 
@@ -957,7 +955,6 @@ class ICCResult:
             n_resamples=n_resamples,
             seed=seed,
             alpha_min=alpha_min,
-            experimental=False,
             n_clusters=n_clusters,
             design=self.design,
             measurement=f"{self.measurement} ({self.code})",
@@ -1021,6 +1018,35 @@ class ICCResult:
             _arrow_safe(frame).to_parquet(out / f"{name}.parquet", index=False)
         self.to_json(out / "result.json")
         return out
+
+    def to_markdown(self, path: str | os.PathLike[str] | None = None) -> str:
+        """Render a GitHub-Flavored Markdown summary of the ICC estimates."""
+        return _render_result_markdown(
+            f"ICC ({self.model}, {self.agreement}, {self.unit})",
+            {
+                "model": self.model,
+                "agreement": self.agreement,
+                "unit": self.unit,
+                "design": self.design,
+                "coders": len(self.coders),
+            },
+            self.to_frame(),
+            warnings=self.warnings,
+            notes=self.notes,
+            path=path,
+        )
+
+    def plot_forest(
+        self,
+        *,
+        mode: Literal["light", "dark"] = "light",
+        path: str | os.PathLike[str] | None = None,
+        ax: Any = None,
+    ) -> Any:
+        """Render a policy forest plot (requires ``plot`` extra)."""
+        from reliability_lab.plots import plot_policy_forest
+
+        return plot_policy_forest(self, mode=mode, path=path, ax=ax)
 
     def summary(self) -> str:
         """Plain-text report of ICC and its G-theory variance components."""
@@ -1241,13 +1267,7 @@ class GTheoryResult:
             raise DesignError(f"alpha_min must be finite, got {alpha_min}")
 
         sample = self._sample
-        seed = (
-            int(random_state.integers(0, 2**31 - 1))
-            if isinstance(random_state, np.random.Generator)
-            else int(np.random.SeedSequence().generate_state(1)[0]) % (2**31 - 1)
-            if random_state is None
-            else int(random_state)
-        )
+        seed = _seed(random_state)
         recorded: list[RecordedWarning] = []
         notes: list[str] = []
 
@@ -1364,7 +1384,6 @@ class GTheoryResult:
             n_resamples=n_resamples,
             seed=seed,
             alpha_min=alpha_min,
-            experimental=False,
             n_clusters=n_clusters,
             design=self.design,
             measurement=f"{self.measurement} ({label})",
@@ -1427,6 +1446,21 @@ class GTheoryResult:
             _arrow_safe(frame).to_parquet(out / f"{name}.parquet", index=False)
         self.to_json(out / "result.json")
         return out
+
+    def to_markdown(self, path: str | os.PathLike[str] | None = None) -> str:
+        """Render a GitHub-Flavored Markdown summary of G-theory variance & D-study."""
+        return _render_result_markdown(
+            f"Generalizability Theory ({self.design})",
+            {
+                "design": self.design,
+                "coders": len(self.coders),
+                "units": self.coverage.n_units,
+            },
+            self.to_frame(),
+            warnings=self.warnings,
+            notes=self.notes,
+            path=path,
+        )
 
     def summary(self) -> str:
         """Plain-text report of G-study variance components and D-study projections."""
@@ -1507,3 +1541,24 @@ def g_theory(
 ) -> GTheoryResult:
     """Compute G-study variance components and D-study projections for a study."""
     return study.g_theory(k=k, complete_case=complete_case)
+
+
+__all__ = [
+    "GTHEORY_COEFFICIENTS",
+    "ICC_AGREEMENTS",
+    "ICC_MODELS",
+    "ICC_UNITS",
+    "GTheoryEstimate",
+    "GTheoryResult",
+    "ICCAgreement",
+    "ICCComputation",
+    "ICCEstimate",
+    "ICCModel",
+    "ICCResult",
+    "ICCUnit",
+    "VarianceComponents",
+    "compute_icc",
+    "compute_variance_components",
+    "g_theory",
+    "icc",
+]

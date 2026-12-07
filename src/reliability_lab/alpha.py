@@ -31,6 +31,7 @@ import numpy as np
 import numpy.typing as npt
 from scipy import sparse
 
+from reliability_lab.data import _is_missing, _plain
 from reliability_lab.exceptions import DesignError
 
 FloatArray = npt.NDArray[np.float64]
@@ -334,3 +335,76 @@ def compute_alpha(
     components = alpha_from_coincidences(o, values, distance)
     unit_disagreement = np.asarray(per_unit @ components.delta2.ravel(), dtype=float)
     return AlphaComputation(components, o, per_unit, pairable, unit_disagreement)
+
+
+#: Category that failed attempts become under the ``as_category`` policy.
+ERROR_CATEGORY = "<error>"
+
+
+def _resolve_distance(measurement: str | Distance) -> Distance:
+    if isinstance(measurement, Distance):
+        return measurement
+    if isinstance(measurement, str) and measurement in BUILTIN_DISTANCES:
+        return BUILTIN_DISTANCES[measurement]
+    if measurement == "circular":
+        raise DesignError(
+            "circular data need the circle's circumference: pass measurement=circular(U), "
+            "for example circular(24) for hours or circular(360) for degrees"
+        )
+    raise DesignError(
+        f"measurement must be one of {list(BUILTIN_DISTANCES)} or a Distance; got {measurement!r}"
+    )
+
+
+def _resolve_domain(values: Sequence[Any], distance: Distance) -> tuple[Any, ...]:
+    if values is None or isinstance(values, str):
+        raise DesignError(
+            "values must be a sequence of the legal values (in scale order for ordinal data); "
+            "use ratings.observed_values() to declare the observed values explicitly"
+        )
+    domain = tuple(_plain(v) for v in values)
+    if len(domain) < 2:
+        raise DesignError("the value domain needs at least two values")
+    if any(_is_missing(v) for v in domain):
+        raise DesignError("values cannot contain missing values; use the status column instead")
+    try:
+        distinct = len(set(domain))
+    except TypeError:
+        raise DesignError("values must be hashable") from None
+    if distinct != len(domain):
+        raise DesignError(f"values repeat: {list(domain)}")
+    if ERROR_CATEGORY in domain:
+        raise DesignError(f"{ERROR_CATEGORY!r} is reserved for the as_category policy")
+    if distance.numeric:
+        try:
+            numeric = np.asarray(domain, dtype=float)
+        except (TypeError, ValueError):
+            raise DesignError(f"{distance.name} data need numeric values") from None
+        if not np.isfinite(numeric).all():
+            raise DesignError(f"{distance.name} values must be finite")
+        if distance is RATIO and (numeric < 0).any():
+            raise DesignError("ratio data need non-negative values")
+    return domain
+
+
+__all__ = [
+    "BIPOLAR",
+    "BUILTIN_DISTANCES",
+    "DOMAIN_SIZE_MAX",
+    "DOMAIN_SIZE_WARN",
+    "ERROR_CATEGORY",
+    "INTERVAL",
+    "NOMINAL",
+    "ORDINAL",
+    "RATIO",
+    "AlphaComponents",
+    "AlphaComputation",
+    "Distance",
+    "DistanceFn",
+    "alpha_from_coincidences",
+    "check_domain_size",
+    "circular",
+    "coincidence_matrix",
+    "compute_alpha",
+    "per_unit_coincidences",
+]

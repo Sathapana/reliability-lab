@@ -7,21 +7,29 @@ Every result converts to a versioned, JSON-safe dict with its provenance
 
 from __future__ import annotations
 
-import importlib.util
-import json
 import math
 import os
 import warnings
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
-from reliability_lab._version import __version__
+from reliability_lab._io import (
+    SCHEMA_VERSION,
+    _fmt,
+    _fmt_any,
+    _header,
+    _jsonable,
+    _render_result_markdown,
+    _write_json,
+    _write_parquet,
+)
+from reliability_lab._sample import StudySample
 from reliability_lab.exceptions import (
     BootstrapWarning,
     CategorySkewWarning,
@@ -31,9 +39,6 @@ from reliability_lab.exceptions import (
     ReliabilityWarning,
     TraceWarning,
 )
-
-if TYPE_CHECKING:
-    from reliability_lab.inference import StudySample
 
 WARNING_CATEGORIES: dict[str, type[ReliabilityWarning]] = {
     cls.__name__: cls
@@ -52,6 +57,7 @@ Level = Literal["unit", "group"]
 Method = Literal["percentile", "bca"]
 OnUndefined = Literal["nan", "percentile"]
 Test = Literal["non_inferiority", "equivalence"]
+AdjustMethod = Literal["none", "holm", "fdr_bh"]
 
 
 @dataclass(frozen=True)
@@ -69,10 +75,6 @@ def emit(category: type[ReliabilityWarning], message: str, stacklevel: int) -> R
     """
     warnings.warn(message, category, stacklevel=stacklevel + 1)
     return RecordedWarning(category.__name__, message)
-
-
-#: Version of the JSON layout of every result type.
-SCHEMA_VERSION = 1
 
 
 @dataclass(frozen=True, eq=False)
@@ -388,6 +390,36 @@ class AlphaResult:
         """Write each of :meth:`tables` as Parquet, plus ``result.json`` (needs pyarrow)."""
         return _write_parquet(self.tables(), self.to_dict(), directory)
 
+    def to_markdown(self, path: str | os.PathLike[str] | None = None) -> str:
+        """Render a GitHub-Flavored Markdown summary of this alpha result."""
+        return _render_result_markdown(
+            f"Krippendorff's Alpha ({self.design})",
+            {
+                "design": self.design,
+                "measurement": self.measurement,
+                "coders": len(self.coders),
+                "units": self.coverage.n_units,
+            },
+            self.to_frame(),
+            warnings=self.warnings,
+            notes=self.notes,
+            path=path,
+        )
+
+    def plot_coincidence(
+        self,
+        estimate: str = "as_missing",
+        *,
+        view: Literal["side_by_side", "residual"] = "side_by_side",
+        mode: Literal["light", "dark"] = "light",
+        path: str | os.PathLike[str] | None = None,
+        ax: Any = None,
+    ) -> Any:
+        """Render observed vs expected coincidence heatmaps (requires ``plot`` extra)."""
+        from reliability_lab.plots import plot_coincidence
+
+        return plot_coincidence(self[estimate], view=view, mode=mode, path=path, ax=ax)
+
     def to_dict(self) -> dict[str, Any]:
         return _jsonable(  # type: ignore[no-any-return]
             {
@@ -528,7 +560,6 @@ class BootstrapResult:
     n_resamples: int
     seed: int
     alpha_min: float | None
-    experimental: bool
     n_clusters: int | None
     design: str
     measurement: str
@@ -564,6 +595,36 @@ class BootstrapResult:
         """Write each of :meth:`tables` as Parquet, plus ``result.json`` (needs pyarrow)."""
         return _write_parquet(self.tables(), self.to_dict(), directory)
 
+    def to_markdown(self, path: str | os.PathLike[str] | None = None) -> str:
+        """Render a GitHub-Flavored Markdown summary of these bootstrap intervals."""
+        return _render_result_markdown(
+            f"Bootstrap Intervals ({self.scheme})",
+            {
+                "design": self.design,
+                "measurement": self.measurement,
+                "scheme": self.scheme,
+                "method": self.method,
+                "confidence": f"{self.confidence:.0%}",
+                "n_resamples": self.n_resamples,
+            },
+            self.to_frame(),
+            warnings=self.warnings,
+            notes=self.notes,
+            path=path,
+        )
+
+    def plot_forest(
+        self,
+        *,
+        mode: Literal["light", "dark"] = "light",
+        path: str | os.PathLike[str] | None = None,
+        ax: Any = None,
+    ) -> Any:
+        """Render a policy interval forest plot (requires ``plot`` extra)."""
+        from reliability_lab.plots import plot_policy_forest
+
+        return plot_policy_forest(self, mode=mode, path=path, ax=ax)
+
     def describe(self) -> str:
         """One line naming the scheme, what it resamples, method and seed."""
         within = " within strata" if self.strata else ""
@@ -578,9 +639,8 @@ class BootstrapResult:
             )
         else:
             how = f"scheme units (resampling {self.n_clusters} {self.level}s{within}; coders fixed)"
-        flag = " [experimental]" if self.experimental else ""
         return (
-            f"{how} | method {self.method}{flag} | {self.confidence:.0%} | "
+            f"{how} | method {self.method} | {self.confidence:.0%} | "
             f"{self.n_resamples} resamples | seed {self.seed}"
         )
 
@@ -594,7 +654,6 @@ class BootstrapResult:
             "level": self.level,
             "strata": self.strata,
             "method": self.method,
-            "experimental": self.experimental,
             "confidence": self.confidence,
             "n_resamples": self.n_resamples,
             "seed": self.seed,
@@ -686,6 +745,8 @@ class ComparisonResult:
     test: str | None = None
     verdicts: Mapping[str, str] = field(default_factory=dict)
     p_values: Mapping[str, float] = field(default_factory=dict)
+    p_adjust: AdjustMethod = "none"
+    adjusted_p_values: Mapping[str, float] = field(default_factory=dict)
 
     def __getitem__(self, name: str) -> Interval:
         return self.differences[name]
@@ -702,6 +763,8 @@ class ComparisonResult:
             row.update({f"diff_{k}": v for k, v in diff.summary_row().items() if k != "estimate"})
             row["verdict"] = self.verdicts.get(name)
             row["p_value"] = self.p_values.get(name)
+            if self.p_adjust != "none":
+                row["p_value_adjusted"] = self.adjusted_p_values.get(name)
             rows.append(row)
         return pd.DataFrame(rows)
 
@@ -745,6 +808,40 @@ class ComparisonResult:
         """Write each of :meth:`tables` as Parquet, plus ``result.json`` (needs pyarrow)."""
         return _write_parquet(self.tables(), self.to_dict(), directory)
 
+    def to_markdown(self, path: str | os.PathLike[str] | None = None) -> str:
+        """Render a GitHub-Flavored Markdown summary of this paired comparison."""
+        meta: dict[str, Any] = {
+            "design": self.design,
+            "measurement": self.measurement,
+            "a": dict(self.a),
+            "b": dict(self.b),
+        }
+        if self.test is not None:
+            meta["test"] = self.test
+            meta["margin"] = self.margin
+        if self.p_adjust != "none":
+            meta["p_adjust"] = self.p_adjust
+        return _render_result_markdown(
+            "Paired Comparison (b - a)",
+            meta,
+            self.to_frame(),
+            warnings=self.warnings,
+            notes=self.notes,
+            path=path,
+        )
+
+    def plot_forest(
+        self,
+        *,
+        mode: Literal["light", "dark"] = "light",
+        path: str | os.PathLike[str] | None = None,
+        ax: Any = None,
+    ) -> Any:
+        """Render a paired difference forest plot (requires ``plot`` extra)."""
+        from reliability_lab.plots import plot_policy_forest
+
+        return plot_policy_forest(self, mode=mode, path=path, ax=ax)
+
     @property
     def provenance(self) -> dict[str, Any]:
         """Comparison provenance: each arm's provenance plus test declarations."""
@@ -752,7 +849,10 @@ class ComparisonResult:
             arm: None if res.provenance is None else res.provenance.to_dict()
             for arm, res in (("a", self.result_a), ("b", self.result_b))
         }
-        out["declarations"] = {"margin": self.margin, "test": self.test}
+        decls: dict[str, Any] = {"margin": self.margin, "test": self.test}
+        if self.p_adjust != "none":
+            decls["p_adjust"] = self.p_adjust
+        out["declarations"] = decls
         return _jsonable(out)  # type: ignore[no-any-return]
 
     def to_dict(self, include_distribution: bool = False) -> dict[str, Any]:
@@ -771,6 +871,8 @@ class ComparisonResult:
                 "margin": self.margin,
                 "verdicts": dict(self.verdicts),
                 "p_values": dict(self.p_values),
+                "p_adjust": self.p_adjust,
+                "adjusted_p_values": dict(self.adjusted_p_values),
                 "differences": {
                     k: i.to_dict(include_distribution) for k, i in self.differences.items()
                 },
@@ -810,6 +912,8 @@ class ComparisonResult:
         )
         if self.test is not None:
             header += f"  {'verdict':<15}{'p':>7}"
+            if self.p_adjust != "none":
+                header += f"{'p_adj':>8}"
         header += f"  {'interval':<26}"
         lines += ["", header]
         for name, d in self.differences.items():
@@ -819,6 +923,8 @@ class ComparisonResult:
             )
             if self.test is not None:
                 line += f"  {self.verdicts[name]:<15}{_fmt(self.p_values[name]):>7}"
+                if self.p_adjust != "none":
+                    line += f"{_fmt(self.adjusted_p_values.get(name, math.nan)):>8}"
             line += f"  {bars[name]}"
             lines.append(line)
         lines.extend(_interval_footnotes(self.differences.values()))
@@ -897,6 +1003,35 @@ class JackknifeResult:
     def to_parquet(self, directory: str | os.PathLike[str]) -> Path:
         """Write each of :meth:`tables` as Parquet, plus ``result.json`` (needs pyarrow)."""
         return _write_parquet(self.tables(), self.to_dict(), directory)
+
+    def to_markdown(self, path: str | os.PathLike[str] | None = None) -> str:
+        """Render a GitHub-Flavored Markdown summary of the coder jackknife."""
+        return _render_result_markdown(
+            "Coder Jackknife",
+            {
+                "design": self.design,
+                "measurement": self.measurement,
+                "n_coders": self.n_coders,
+                "confidence": f"{self.confidence:.0%}",
+            },
+            self.to_frame(),
+            warnings=self.warnings,
+            notes=self.notes,
+            path=path,
+        )
+
+    def plot_influence(
+        self,
+        *,
+        policy: str = "as_missing",
+        mode: Literal["light", "dark"] = "light",
+        path: str | os.PathLike[str] | None = None,
+        ax: Any = None,
+    ) -> Any:
+        """Render a leave-one-coder-out influence chart (requires ``plot`` extra)."""
+        from reliability_lab.plots import plot_coder_influence
+
+        return plot_coder_influence(self, policy=policy, mode=mode, path=path, ax=ax)
 
     def summary(self) -> str:
         lines = [
@@ -1014,14 +1149,6 @@ def _warning_dicts(warns: tuple[RecordedWarning, ...]) -> list[dict[str, str]]:
     return [{"category": w.category, "message": w.message} for w in warns]
 
 
-def _header(kind: str) -> dict[str, Any]:
-    return {
-        "schema": f"reliability-lab/{kind}",
-        "schema_version": SCHEMA_VERSION,
-        "reliability_lab_version": __version__,
-    }
-
-
 def _replicates(columns: Mapping[str, Mapping[str, Interval]]) -> pd.DataFrame:
     """Long table of replicates: one row per estimate and replicate."""
     frames = []
@@ -1034,70 +1161,29 @@ def _replicates(columns: Mapping[str, Mapping[str, Interval]]) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
-def _write_json(payload: dict[str, Any], path: str | os.PathLike[str] | None) -> str:
-    text = json.dumps(payload, indent=2, allow_nan=False)
-    if path is not None:
-        Path(path).write_text(text, encoding="utf-8")
-    return text
-
-
-def _has_pyarrow() -> bool:
-    return importlib.util.find_spec("pyarrow") is not None
-
-
-def _write_parquet(
-    tables: Mapping[str, pd.DataFrame], payload: dict[str, Any], directory: str | os.PathLike[str]
-) -> Path:
-    if not _has_pyarrow():
-        raise ImportError(
-            "to_parquet needs pyarrow; install it with: pip install 'reliability-lab[parquet]'"
-        )
-    out = Path(directory)
-    out.mkdir(parents=True, exist_ok=True)
-    for name, frame in tables.items():
-        _arrow_safe(frame).to_parquet(out / f"{name}.parquet", index=False)
-    _write_json(payload, out / "result.json")
-    return out
-
-
-def _arrow_safe(frame: pd.DataFrame) -> pd.DataFrame:
-    """Cast object columns that mix types (say ints and ``"<error>"``) to text."""
-    out = frame.copy()
-    for column in out.columns:
-        if out[column].dtype != object:
-            continue
-        kinds = {type(_jsonable(v)) for v in out[column] if v is not None and not pd.isna(v)}
-        if len(kinds) > 1:
-            out[column] = [None if v is None or pd.isna(v) else str(v) for v in out[column]]
-    return out
-
-
-def _fmt(x: float) -> str:
-    return "nan" if math.isnan(x) else f"{x:.3f}"
-
-
-def _fmt_any(x: Any) -> str:
-    if isinstance(x, float | np.floating):
-        return _fmt(float(x))
-    return str(x)
-
-
 def _matrix_dict(frame: pd.DataFrame) -> dict[str, Any]:
     return {"values": list(frame.index), "matrix": frame.to_numpy().tolist()}
 
 
-def _jsonable(x: Any) -> Any:
-    """Recursively convert numpy and pandas scalars to JSON-safe Python values."""
-    if isinstance(x, dict):
-        return {str(_jsonable(k)): _jsonable(v) for k, v in x.items()}
-    if isinstance(x, list | tuple):
-        return [_jsonable(v) for v in x]
-    if isinstance(x, np.ndarray):
-        return [_jsonable(v) for v in x.tolist()]
-    if isinstance(x, np.generic):
-        x = x.item()
-    if isinstance(x, float) and not math.isfinite(x):
-        return None
-    if x is pd.NA or x is pd.NaT:
-        return None
-    return x
+__all__ = [
+    "SCHEMA_VERSION",
+    "WARNING_CATEGORIES",
+    "AdjustMethod",
+    "AlphaEstimate",
+    "AlphaResult",
+    "BootstrapResult",
+    "ComparisonResult",
+    "Coverage",
+    "Diagnostic",
+    "Interval",
+    "JackknifeResult",
+    "Level",
+    "Method",
+    "OnUndefined",
+    "Provenance",
+    "RecordedWarning",
+    "Scheme",
+    "Test",
+    "emit",
+    "format_interval_bars",
+]

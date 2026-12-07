@@ -15,27 +15,27 @@ from numpy.typing import NDArray
 from scipy import optimize, sparse
 from scipy.special import log_ndtr, ndtr, ndtri
 
+from reliability_lab._io import (
+    _fmt,
+    _fmt_any,
+    _header,
+    _jsonable,
+    _render_result_markdown,
+    _seed,
+    _write_json,
+    _write_parquet,
+)
+from reliability_lab._sample import EstimateInput, StudySample
 from reliability_lab.alpha import Distance, per_unit_coincidences
 from reliability_lab.exceptions import DesignError, UndefinedAlphaError
 from reliability_lab.inference import (
     METHODS,
-    EstimateInput,
-    StudySample,
-    _seed,
     bca_interval,
     bca_parts,
     kalpha_distribution,
     kalpha_pool,
     percentile_interval,
     replicate_alphas,
-)
-from reliability_lab.report import (
-    _fmt,
-    _fmt_any,
-    _header,
-    _jsonable,
-    _write_json,
-    _write_parquet,
 )
 from reliability_lab.simulate import (
     _check_count,
@@ -53,7 +53,7 @@ SCHEMES: tuple[str, ...] = ("units", "kalpha")
 class SampleSizePlan:
     """Planned sample size and the generator assumptions it holds under."""
 
-    goal: Literal["minimum_alpha", "non_inferiority"]
+    goal: Literal["minimum_alpha", "non_inferiority", "equivalence"]
     generator: Literal["krippendorff_analytical", "latent_class_simulation"]
     measurement: str
     n_units: int
@@ -124,6 +124,22 @@ class SampleSizePlan:
     def to_parquet(self, directory: str | os.PathLike[str]) -> Path:
         """Write plan tables and metadata under ``directory``."""
         return _write_parquet(self.tables(), self.to_dict(), directory)
+
+    def to_markdown(self, path: str | os.PathLike[str] | None = None) -> str:
+        """Render a GitHub-Flavored Markdown summary of the sample-size plan."""
+        return _render_result_markdown(
+            f"Sample-Size Plan ({self.goal})",
+            {
+                "generator": self.generator,
+                "measurement": self.measurement,
+                "n_units": self.n_units,
+                "n_coders": self.n_coders,
+                "confidence": self.confidence,
+            },
+            self.to_frame(),
+            notes=self.notes,
+            path=path,
+        )
 
     def summary(self) -> str:
         """Human-readable summary of the sample-size plan."""
@@ -552,6 +568,166 @@ def plan_non_inferiority(
     )
 
 
+def plan_equivalence(
+    measurement: str | Distance,
+    values: Sequence[Any],
+    *,
+    n_coders: int,
+    alpha: float,
+    margin: float,
+    alpha_b: float | None = None,
+    power: float = 0.80,
+    confidence: float = 0.90,
+    method: Literal["percentile", "bca"] = "bca",
+    errors: Literal["random", "near"] = "random",
+    prevalence: Sequence[float] | None = None,
+    missing: float = 0.0,
+    failures: float = 0.0,
+    hard_share: float = 0.0,
+    hard_penalty: float = 0.0,
+    cluster_size: int = 1,
+    cohesion: float = 0.0,
+    rho: float = 0.0,
+    hard_failures: float | None = None,
+    n_sim: int = 400,
+    n_resamples: int = 1000,
+    max_units: int = 5000,
+    random_state: int | np.random.Generator | None = None,
+) -> SampleSizePlan:
+    """Plan unit count for a paired equivalence (TOST) comparison ``|alpha_B - alpha_A| < margin``.
+
+    A two-sided ``confidence=0.90`` interval tests equivalence at the 5% one-sided
+    level on each tail (two one-sided tests).
+    """
+    if method not in METHODS:
+        raise DesignError(f"unknown bootstrap method {method!r}; expected one of {METHODS}")
+    power_f = _check_unit_open(power, "power")
+    conf_f = _check_unit_open(confidence, "confidence")
+    alpha_f = _check_finite(alpha, "alpha")
+    alpha_b_f = alpha_f if alpha_b is None else _check_finite(alpha_b, "alpha_b")
+    margin_f = _check_finite(margin, "margin")
+    if not (0.0 < margin_f < 2.0):
+        raise DesignError(f"margin must lie in (0, 2); got {margin_f}")
+    eff_margin = margin_f - abs(alpha_b_f - alpha_f)
+    if eff_margin <= 0.0:
+        raise DesignError(
+            f"|alpha_b - alpha| ({abs(alpha_b_f - alpha_f):.4f}) must be strictly less than "
+            f"margin ({margin_f:.4f}) for equivalence planning"
+        )
+
+    _check_count("n_sim", n_sim, minimum=10)
+    _check_count("n_resamples", n_resamples, minimum=20)
+    _check_count("max_units", max_units, minimum=4)
+    n_sim_i = int(n_sim)
+    n_res_i = int(n_resamples)
+    max_units_i = int(max_units)
+
+    proc_a = _prepare_process(
+        measurement,
+        values,
+        n_coders=n_coders,
+        alpha=alpha_f,
+        errors=errors,
+        prevalence=prevalence,
+        missing=missing,
+        failures=failures,
+        hard_share=hard_share,
+        hard_penalty=hard_penalty,
+        cluster_size=cluster_size,
+        cohesion=cohesion,
+        rho=rho,
+        hard_failures=hard_failures,
+    )
+    proc_b = _prepare_process(
+        measurement,
+        values,
+        n_coders=n_coders,
+        alpha=alpha_b_f,
+        errors=errors,
+        prevalence=prevalence,
+        missing=missing,
+        failures=failures,
+        hard_share=hard_share,
+        hard_penalty=hard_penalty,
+        cluster_size=cluster_size,
+        cohesion=cohesion,
+        rho=rho,
+        hard_failures=hard_failures,
+    )
+
+    min_units, max_aligned = _unit_bounds(proc_a.cluster_size, max_units_i)
+    base_seed = _seed(random_state)
+    store = _PairedCRNStore(proc_a, proc_b, n_sim_i, base_seed)
+
+    def evaluator(n_units: int, sims: int) -> _GridPoint:
+        return _eval_paired(
+            store,
+            n_units=n_units,
+            sims=sims,
+            margin=margin_f,
+            method=method,
+            confidence=conf_f,
+            n_resamples=n_res_i,
+            base_seed=base_seed,
+            test="equivalence",
+        )
+
+    n_units, achieved_power, curve, notes = _search_sample_size(
+        evaluator=evaluator,
+        n_sim=n_sim_i,
+        power=power_f,
+        confidence=conf_f,
+        effective_margin=eff_margin,
+        cluster_size=proc_a.cluster_size,
+        min_units=min_units,
+        max_aligned=max_aligned,
+        max_units=max_units_i,
+    )
+    notes.append(
+        f"Uses paired unit-cluster bootstrap TOST containment (-margin, margin) at "
+        f"confidence={conf_f:g} (one-sided level {(1.0 - conf_f) / 2.0:.3g})."
+    )
+
+    return SampleSizePlan(
+        goal="equivalence",
+        generator="latent_class_simulation",
+        measurement=proc_a.distance.name,
+        n_units=n_units,
+        n_coders=proc_a.n_coders,
+        n_values=None,
+        n_clusters=n_units // proc_a.cluster_size,
+        target_power=power_f,
+        achieved_power=achieved_power,
+        confidence=conf_f,
+        significance=(1.0 - conf_f) / 2.0,
+        parameters={
+            "alpha": alpha_f,
+            "alpha_b": alpha_b_f,
+            "margin": margin_f,
+            "method": method,
+            "errors": errors,
+            "missing": float(missing),
+            "failures": float(failures),
+            "hard_share": float(hard_share),
+            "hard_penalty": float(hard_penalty),
+            "cluster_size": proc_a.cluster_size,
+            "cohesion": float(cohesion),
+            "rho": float(rho),
+            "hard_failures": proc_a.hard_failures,
+            "n_sim": n_sim_i,
+            "n_resamples": n_res_i,
+        },
+        curve=curve,
+        notes=tuple(notes),
+        provenance={
+            "seed": base_seed,
+            "calibrated_easy_accuracy_a": proc_a.q,
+            "calibrated_easy_accuracy_b": proc_b.q,
+            "n_categories": len(proc_a.domain),
+        },
+    )
+
+
 @dataclass
 class _GridPoint:
     n_units: int
@@ -664,6 +840,7 @@ def _eval_single(
     confidence: float,
     n_resamples: int,
     base_seed: int,
+    test: Literal["non_inferiority", "equivalence"] = "non_inferiority",
 ) -> _GridPoint:
     proc = store.proc
     n_values = len(proc.domain)
@@ -758,6 +935,7 @@ def _eval_paired(
     confidence: float,
     n_resamples: int,
     base_seed: int,
+    test: Literal["non_inferiority", "equivalence"] = "non_inferiority",
 ) -> _GridPoint:
     proc = store.proc_a
     n_values = len(proc.domain)
@@ -800,7 +978,10 @@ def _eval_paired(
             n_undefined += 1
             continue
         widths.append(float(iv.high - iv.low))
-        if iv.low > -margin:
+        if test == "equivalence":
+            if -margin < iv.low and iv.high < margin:
+                n_rejected += 1
+        elif iv.low > -margin:
             n_rejected += 1
 
     mean_width = float(np.mean(widths)) if widths else math.nan
@@ -1108,6 +1289,7 @@ def _align_nearest(value: int, cluster_size: int, min_units: int, max_aligned: i
 __all__ = [
     "SampleSizePlan",
     "plan_alpha",
+    "plan_equivalence",
     "plan_krippendorff",
     "plan_non_inferiority",
 ]

@@ -31,10 +31,9 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
-from reliability_lab.alpha import Distance
+from reliability_lab.alpha import Distance, _resolve_distance, _resolve_domain
 from reliability_lab.data import RatingFrame, Status
 from reliability_lab.exceptions import DesignError
-from reliability_lab.study import _resolve_distance, _resolve_domain
 
 FloatArray = npt.NDArray[np.float64]
 IntArray = npt.NDArray[np.intp]
@@ -490,3 +489,6 @@ def _calibrate_q(
         else:
             hi = mid
     return hi
+
+
+__all__ = ["simulate_ratings"]

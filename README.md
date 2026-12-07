@@ -264,6 +264,7 @@ ni_plan = plan_non_inferiority(
 Run CI reliability checks from the command line (`reliability-lab` or `python -m reliability_lab`) with a TOML study specification and CSV, TSV, or Parquet logs:
 
 ```bash
+reliability-lab init --design prompt_robustness --measurement ordinal
 reliability-lab evaluate study.toml ratings.csv --min-alpha 0.70 --min-low 0.65 --strict --output report.json
 reliability-lab compare study.toml ratings.parquet --a condition_id=baseline --b condition_id=candidate --margin 0.05 --test non_inferiority --output comparison.json
 ```
@@ -285,14 +286,18 @@ units = rl.UnitSidecar.from_frame(
 )
 study = rl.ReliabilityStudy(
     rf,
-    traces=traces,
+    trace=traces,
     units=units,
     design="inter_model",
-    level="nominal",
+    measurement="nominal",
+    values=["A", "B", "tie"],
+    coders="model_id",
 )
-res = study.alpha(bootstrap=1000, scheme="units")
-print(res.bootstrap.family_intervals)
+res = study.alpha()
+boot = res.bootstrap(scheme="units", n_resamples=1000, random_state=7)
+print(boot.family_intervals)
 print(res.telemetry)
+print(res.to_markdown())
 ```
 
 When `prompt_tokens`, `completion_tokens`, `latency_ms`, or `cost` are supplied on `RatingFrame.from_long(...)`, `AlphaResult.telemetry` summarizes totals and per-counted-rating averages per coder across all recorded attempts (including retries).
@@ -309,13 +314,17 @@ gt_res = study.g_theory(k=[1, 2, 3, 5, 10])
 print(gt_res.summary())
 ```
 
-With the optional `plot` extra (`pip install "reliability-lab[plot]"`), render policy forest plots, observed-vs-expected coincidence heatmaps, and coder jackknife influence charts:
+With the optional `plot` extra (`pip install "reliability-lab[plot]"`), render policy forest plots, observed-vs-expected coincidence heatmaps, and coder jackknife influence charts (either via top-level functions or `.plot_forest()` / `.plot_coincidence()` / `.plot_influence()` methods on results):
 
 ```python
-rl.plot_policy_forest(boot, mode="light", path="policy_forest.png")
-rl.plot_coincidence(result, view="side_by_side", path="coincidence.png")
-rl.plot_coder_influence(result, path="coder_influence.png")
+boot.plot_forest(mode="light", path="policy_forest.png")
+res.plot_coincidence(view="side_by_side", path="coincidence.png")
+jack.plot_influence(path="coder_influence.png")
 ```
+
+## Documentation
+
+Full guides, CLI & TOML reference, LLM-as-a-Judge cookbook, and API reference live in `docs/` and are built with MkDocs Material (`uv run --group docs mkdocs serve`).
 
 ## Licence
 

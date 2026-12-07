@@ -336,3 +336,6 @@ def _sample_strata(
 
 def _ids(values: Iterable[Any]) -> tuple[Any, ...]:
     return tuple(_plain(v) for v in values)
+
+
+__all__ = ["TEST", "SplitManifest", "UnitLayout", "assign_units", "make_manifests"]

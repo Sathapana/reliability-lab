@@ -13,6 +13,7 @@ venv/
 # Build artefacts
 build/
 dist/
+site/
 *.egg-info/
 
 # Coverage

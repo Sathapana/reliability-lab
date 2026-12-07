@@ -1,0 +1,61 @@
+site_name: reliability-lab
+site_description: Study-design library for the reliability of LLM and human judgments, built on Krippendorff's alpha.
+repo_url: https://github.com/Sathapana/reliability-lab
+repo_name: Sathapana/reliability-lab
+
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: deep orange
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: deep orange
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - content.code.copy
+
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [src]
+          options:
+            docstring_style: numpy
+            show_source: false
+            show_root_heading: true
+            members_order: source
+
+nav:
+  - Home: index.md
+  - Quickstart: quickstart.md
+  - LLM-as-a-Judge Cookbook: llm-cookbook.md
+  - CLI & TOML Reference: cli.md
+  - Coverage Guidance: guidance/bootstrap-coverage.md
+  - API Reference:
+      - Overview: api/index.md
+      - Study & Splits: api/study.md
+      - Data & RatingFrame: api/data.md
+      - Alpha & Distances: api/alpha.md
+      - Bootstrap & Comparisons: api/inference.md
+      - Companion Metrics: api/metrics.md
+      - LLM Sidecars & Diagnostics: api/llm.md
+      - Sample-Size Planning: api/planning.md
+      - Reports & Results: api/report.md
+      - Plots: api/plots.md
+      - CLI: api/cli.md
+  - Design & Roadmap:
+      - Framing (v2): design/framing-v2.md
+      - Roadmap: design/roadmap.md
+      - Releasing: releasing.md

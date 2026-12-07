@@ -1,0 +1,100 @@
+{
+  "schema": "reliability-lab/bootstrap-result",
+  "schema_version": 1,
+  "reliability_lab_version": "0.7.0",
+  "provenance": {
+    "versions": {
+      "reliability_lab": "0.7.0",
+      "python": "3.12.6",
+      "numpy": "2.5.4",
+      "scipy": "1.18.1",
+      "pandas": "3.1.0"
+    },
+    "platform": "Windows-11-10.0.26300-SP0",
+    "created_at": "2026-12-07T11:18:39+00:00",
+    "ratings_fingerprint": "1965aecb6b822b8531cf6f3fcd72e0470bb8490748aff2cc378542cacb44db95",
+    "n_rows": 18,
+    "declarations": {
+      "measurement": "ordinal",
+      "values": [
+        1,
+        2,
+        3
+      ],
+      "coders": [
+        "rater_id"
+      ],
+      "design": "human_panel",
+      "missing_policies": [
+        "as_missing",
+        "sensitivity"
+      ],
+      "abstain_as": null,
+      "inapplicable_as": null,
+      "retries": null
+    },
+    "split": null,
+    "trace": null,
+    "units": null,
+    "gaps": [
+      "No status column: every row was taken as observed, so failed attempts cannot be told apart from ratings.",
+      "No group_id: units are treated as independent in resampling and splits."
+    ]
+  },
+  "design": "human_panel",
+  "measurement": "ordinal",
+  "scheme": "units",
+  "level": "unit",
+  "strata": false,
+  "method": "percentile",
+  "confidence": 0.95,
+  "n_resamples": 30,
+  "seed": 7,
+  "alpha_min": null,
+  "n_clusters": 6,
+  "n_coders": null,
+  "intervals": {
+    "as_missing": {
+      "estimate": "as_missing",
+      "point": 0.8403910903910904,
+      "low": 0.47403769841269844,
+      "high": 1.0,
+      "n_resamples": 30,
+      "n_failed": 0,
+      "p_below_min": null,
+      "undefined_reason": null,
+      "method_used": "percentile",
+      "fallback_reason": null
+    },
+    "sensitivity_pessimistic": {
+      "estimate": "sensitivity_pessimistic",
+      "point": 0.8403910903910904,
+      "low": 0.47403769841269844,
+      "high": 1.0,
+      "n_resamples": 30,
+      "n_failed": 0,
+      "p_below_min": null,
+      "undefined_reason": null,
+      "method_used": "percentile",
+      "fallback_reason": null
+    },
+    "sensitivity_optimistic": {
+      "estimate": "sensitivity_optimistic",
+      "point": 0.8403910903910904,
+      "low": 0.47403769841269844,
+      "high": 1.0,
+      "n_resamples": 30,
+      "n_failed": 0,
+      "p_below_min": null,
+      "undefined_reason": null,
+      "method_used": "percentile",
+      "fallback_reason": null
+    }
+  },
+  "family_intervals": {},
+  "warnings": [],
+  "notes": [
+    "Units scheme: whole units are resampled with replacement, and D_e is recomputed in every replicate. The coders are held fixed: the interval generalises to new units rated by these coders.",
+    "All estimates use the same resamples, so their intervals are paired."
+  ]
+}

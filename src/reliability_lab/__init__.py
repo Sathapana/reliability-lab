@@ -17,6 +17,7 @@ from reliability_lab.exceptions import (
     TraceWarning,
     UndefinedAlphaError,
 )
+from reliability_lab.inference import adjust_p_values
 from reliability_lab.llm import TraceSidecar, UnitSidecar
 from reliability_lab.metrics import (
     GTheoryEstimate,
@@ -39,11 +40,13 @@ from reliability_lab.metrics import (
 from reliability_lab.planning import (
     SampleSizePlan,
     plan_alpha,
+    plan_equivalence,
     plan_krippendorff,
     plan_non_inferiority,
 )
 from reliability_lab.plots import plot_coder_influence, plot_coincidence, plot_policy_forest
 from reliability_lab.report import (
+    AdjustMethod,
     AlphaEstimate,
     AlphaResult,
     BootstrapResult,
@@ -65,6 +68,7 @@ __all__ = [
     "NOMINAL",
     "ORDINAL",
     "RATIO",
+    "AdjustMethod",
     "AlphaEstimate",
     "AlphaResult",
     "BootstrapResult",
@@ -106,6 +110,7 @@ __all__ = [
     "UnitSidecar",
     "VarianceComponents",
     "__version__",
+    "adjust_p_values",
     "circular",
     "compute_gwet",
     "compute_icc",
@@ -116,6 +121,7 @@ __all__ = [
     "icc",
     "kappa",
     "plan_alpha",
+    "plan_equivalence",
     "plan_krippendorff",
     "plan_non_inferiority",
     "plot_coder_influence",

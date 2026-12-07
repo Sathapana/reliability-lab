@@ -1,0 +1,287 @@
+{
+  "schema": "reliability-lab/kappa-result",
+  "schema_version": 1,
+  "reliability_lab_version": "0.7.0",
+  "provenance": {
+    "versions": {
+      "reliability_lab": "0.7.0",
+      "python": "3.12.6",
+      "numpy": "2.5.4",
+      "scipy": "1.18.1",
+      "pandas": "3.1.0"
+    },
+    "platform": "Windows-11-10.0.26300-SP0",
+    "created_at": "2026-12-07T11:18:39+00:00",
+    "ratings_fingerprint": "1965aecb6b822b8531cf6f3fcd72e0470bb8490748aff2cc378542cacb44db95",
+    "n_rows": 18,
+    "declarations": {
+      "measurement": "ordinal",
+      "values": [
+        1,
+        2,
+        3
+      ],
+      "coders": [
+        "rater_id"
+      ],
+      "design": "human_panel",
+      "missing_policies": [
+        "as_missing",
+        "sensitivity"
+      ],
+      "abstain_as": null,
+      "inapplicable_as": null,
+      "retries": null
+    },
+    "split": null,
+    "trace": null,
+    "units": null,
+    "gaps": [
+      "No status column: every row was taken as observed, so failed attempts cannot be told apart from ratings.",
+      "No group_id: units are treated as independent in resampling and splits."
+    ]
+  },
+  "design": "human_panel",
+  "measurement": "ordinal",
+  "variant": "conger",
+  "coefficient": "Conger's kappa",
+  "weights": "ordinal",
+  "values": [
+    1,
+    2,
+    3
+  ],
+  "coders": [
+    "rater_id"
+  ],
+  "missing_policies": [
+    "as_missing",
+    "sensitivity"
+  ],
+  "abstain_as": null,
+  "inapplicable_as": null,
+  "coverage": {
+    "n_units": 6,
+    "n_ratings": 18,
+    "n_coders": 3,
+    "n_observed": 18,
+    "coding_density": 1.0,
+    "status_counts": {
+      "observed": 18,
+      "abstained": 0,
+      "inapplicable": 0,
+      "parse_error": 0,
+      "provider_error": 0
+    },
+    "per_coder": [
+      {
+        "coder": "r1",
+        "ratings": 6,
+        "observed": 6,
+        "abstained": 0,
+        "inapplicable": 0,
+        "parse_error": 0,
+        "provider_error": 0,
+        "coverage": 1.0,
+        "abstention_rate": 0.0,
+        "error_rate": 0.0,
+        "attempts": 6,
+        "retries": 0,
+        "attempt_error_rate": 0.0
+      },
+      {
+        "coder": "r2",
+        "ratings": 6,
+        "observed": 6,
+        "abstained": 0,
+        "inapplicable": 0,
+        "parse_error": 0,
+        "provider_error": 0,
+        "coverage": 1.0,
+        "abstention_rate": 0.0,
+        "error_rate": 0.0,
+        "attempts": 6,
+        "retries": 0,
+        "attempt_error_rate": 0.0
+      },
+      {
+        "coder": "r3",
+        "ratings": 6,
+        "observed": 6,
+        "abstained": 0,
+        "inapplicable": 0,
+        "parse_error": 0,
+        "provider_error": 0,
+        "coverage": 1.0,
+        "abstention_rate": 0.0,
+        "error_rate": 0.0,
+        "attempts": 6,
+        "retries": 0,
+        "attempt_error_rate": 0.0
+      }
+    ]
+  },
+  "estimates": {
+    "as_missing": {
+      "estimate": "as_missing",
+      "policy": "as_missing",
+      "variant": "conger",
+      "coefficient": "Conger's kappa",
+      "weights": "ordinal",
+      "kappa": 0.8318028032866119,
+      "pa": 0.9440586419753086,
+      "pe": 0.6674061213991769,
+      "se": 0.12676507543893992,
+      "low": 0.5059428029702059,
+      "high": 1.0,
+      "z": 6.5617663256728305,
+      "p_value": 0.0012324749850112227,
+      "confidence": 0.95,
+      "n_units": 6,
+      "n_pairable_units": 6,
+      "n_coders": 3,
+      "n_ratings": 18,
+      "n_imputed": 0,
+      "n_unanchored": 0,
+      "undefined_reason": null,
+      "values": [
+        1,
+        2,
+        3
+      ],
+      "weights_matrix": {
+        "values": [
+          1,
+          2,
+          3
+        ],
+        "matrix": [
+          [
+            1.0,
+            0.7899305555555556,
+            0.0
+          ],
+          [
+            0.7899305555555556,
+            1.0,
+            0.7065972222222222
+          ],
+          [
+            0.0,
+            0.7065972222222222,
+            1.0
+          ]
+        ]
+      }
+    },
+    "sensitivity_pessimistic": {
+      "estimate": "sensitivity_pessimistic",
+      "policy": "sensitivity",
+      "variant": "conger",
+      "coefficient": "Conger's kappa",
+      "weights": "ordinal",
+      "kappa": 0.8318028032866119,
+      "pa": 0.9440586419753086,
+      "pe": 0.6674061213991769,
+      "se": 0.12676507543893992,
+      "low": 0.5059428029702059,
+      "high": 1.0,
+      "z": 6.5617663256728305,
+      "p_value": 0.0012324749850112227,
+      "confidence": 0.95,
+      "n_units": 6,
+      "n_pairable_units": 6,
+      "n_coders": 3,
+      "n_ratings": 18,
+      "n_imputed": 0,
+      "n_unanchored": 0,
+      "undefined_reason": null,
+      "values": [
+        1,
+        2,
+        3
+      ],
+      "weights_matrix": {
+        "values": [
+          1,
+          2,
+          3
+        ],
+        "matrix": [
+          [
+            1.0,
+            0.7899305555555556,
+            0.0
+          ],
+          [
+            0.7899305555555556,
+            1.0,
+            0.7065972222222222
+          ],
+          [
+            0.0,
+            0.7065972222222222,
+            1.0
+          ]
+        ]
+      }
+    },
+    "sensitivity_optimistic": {
+      "estimate": "sensitivity_optimistic",
+      "policy": "sensitivity",
+      "variant": "conger",
+      "coefficient": "Conger's kappa",
+      "weights": "ordinal",
+      "kappa": 0.8318028032866119,
+      "pa": 0.9440586419753086,
+      "pe": 0.6674061213991769,
+      "se": 0.12676507543893992,
+      "low": 0.5059428029702059,
+      "high": 1.0,
+      "z": 6.5617663256728305,
+      "p_value": 0.0012324749850112227,
+      "confidence": 0.95,
+      "n_units": 6,
+      "n_pairable_units": 6,
+      "n_coders": 3,
+      "n_ratings": 18,
+      "n_imputed": 0,
+      "n_unanchored": 0,
+      "undefined_reason": null,
+      "values": [
+        1,
+        2,
+        3
+      ],
+      "weights_matrix": {
+        "values": [
+          1,
+          2,
+          3
+        ],
+        "matrix": [
+          [
+            1.0,
+            0.7899305555555556,
+            0.0
+          ],
+          [
+            0.7899305555555556,
+            1.0,
+            0.7065972222222222
+          ],
+          [
+            0.0,
+            0.7065972222222222,
+            1.0
+          ]
+        ]
+      }
+    }
+  },
+  "warnings": [],
+  "notes": [
+    "Inter-coder reliability of a human panel.",
+    "No counted rating is a failed attempt, so every missing-data policy coincides."
+  ]
+}

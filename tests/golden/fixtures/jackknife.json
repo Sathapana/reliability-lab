@@ -1,0 +1,158 @@
+{
+  "schema": "reliability-lab/jackknife-result",
+  "schema_version": 1,
+  "reliability_lab_version": "0.7.0",
+  "provenance": {
+    "versions": {
+      "reliability_lab": "0.7.0",
+      "python": "3.12.6",
+      "numpy": "2.5.4",
+      "scipy": "1.18.1",
+      "pandas": "3.1.0"
+    },
+    "platform": "Windows-11-10.0.26300-SP0",
+    "created_at": "2026-12-07T11:18:39+00:00",
+    "ratings_fingerprint": "1965aecb6b822b8531cf6f3fcd72e0470bb8490748aff2cc378542cacb44db95",
+    "n_rows": 18,
+    "declarations": {
+      "measurement": "ordinal",
+      "values": [
+        1,
+        2,
+        3
+      ],
+      "coders": [
+        "rater_id"
+      ],
+      "design": "human_panel",
+      "missing_policies": [
+        "as_missing",
+        "sensitivity"
+      ],
+      "abstain_as": null,
+      "inapplicable_as": null,
+      "retries": null
+    },
+    "split": null,
+    "trace": null,
+    "units": null,
+    "gaps": [
+      "No status column: every row was taken as observed, so failed attempts cannot be told apart from ratings.",
+      "No group_id: units are treated as independent in resampling and splits."
+    ]
+  },
+  "design": "human_panel",
+  "measurement": "ordinal",
+  "confidence": 0.95,
+  "n_coders": 3,
+  "intervals": {
+    "as_missing": {
+      "estimate": "as_missing",
+      "point": 0.8403910903910904,
+      "low": 0.496065045219341,
+      "high": 1.0,
+      "n_resamples": 3,
+      "n_failed": 0,
+      "p_below_min": null,
+      "undefined_reason": null,
+      "method_used": "t",
+      "fallback_reason": null,
+      "standard_error": 0.08002645502645504
+    },
+    "sensitivity_pessimistic": {
+      "estimate": "sensitivity_pessimistic",
+      "point": 0.8403910903910904,
+      "low": 0.496065045219341,
+      "high": 1.0,
+      "n_resamples": 3,
+      "n_failed": 0,
+      "p_below_min": null,
+      "undefined_reason": null,
+      "method_used": "t",
+      "fallback_reason": null,
+      "standard_error": 0.08002645502645504
+    },
+    "sensitivity_optimistic": {
+      "estimate": "sensitivity_optimistic",
+      "point": 0.8403910903910904,
+      "low": 0.496065045219341,
+      "high": 1.0,
+      "n_resamples": 3,
+      "n_failed": 0,
+      "p_below_min": null,
+      "undefined_reason": null,
+      "method_used": "t",
+      "fallback_reason": null,
+      "standard_error": 0.08002645502645504
+    }
+  },
+  "influence": [
+    {
+      "estimate": "as_missing",
+      "coder": "r1",
+      "units_rated": 6,
+      "alpha_without": 0.763558201058201,
+      "influence": 0.07683288933288934
+    },
+    {
+      "estimate": "as_missing",
+      "coder": "r2",
+      "units_rated": 6,
+      "alpha_without": 0.8835978835978836,
+      "influence": -0.043206793206793215
+    },
+    {
+      "estimate": "as_missing",
+      "coder": "r3",
+      "units_rated": 6,
+      "alpha_without": 0.8835978835978836,
+      "influence": -0.043206793206793215
+    },
+    {
+      "estimate": "sensitivity_pessimistic",
+      "coder": "r1",
+      "units_rated": 6,
+      "alpha_without": 0.763558201058201,
+      "influence": 0.07683288933288934
+    },
+    {
+      "estimate": "sensitivity_pessimistic",
+      "coder": "r2",
+      "units_rated": 6,
+      "alpha_without": 0.8835978835978836,
+      "influence": -0.043206793206793215
+    },
+    {
+      "estimate": "sensitivity_pessimistic",
+      "coder": "r3",
+      "units_rated": 6,
+      "alpha_without": 0.8835978835978836,
+      "influence": -0.043206793206793215
+    },
+    {
+      "estimate": "sensitivity_optimistic",
+      "coder": "r1",
+      "units_rated": 6,
+      "alpha_without": 0.763558201058201,
+      "influence": 0.07683288933288934
+    },
+    {
+      "estimate": "sensitivity_optimistic",
+      "coder": "r2",
+      "units_rated": 6,
+      "alpha_without": 0.8835978835978836,
+      "influence": -0.043206793206793215
+    },
+    {
+      "estimate": "sensitivity_optimistic",
+      "coder": "r3",
+      "units_rated": 6,
+      "alpha_without": 0.8835978835978836,
+      "influence": -0.043206793206793215
+    }
+  ],
+  "warnings": [],
+  "notes": [
+    "Coder jackknife: alpha is recomputed 3 times, each time without one coder. The standard error measures how much alpha depends on which coders were sampled, with the units held fixed; the interval uses t with 2 degrees of freedom. The influence of a coder is alpha minus alpha without that coder: a large positive value means the coder raises agreement."
+  ]
+}
