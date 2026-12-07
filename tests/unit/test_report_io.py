@@ -1,3 +1,4 @@
+import importlib.util
 import json
 from pathlib import Path
 
@@ -104,6 +105,7 @@ def test_alpha_tables() -> None:
 
 
 def test_to_parquet_round_trips(tmp_path: Path) -> None:
+    pytest.importorskip("pyarrow")
     result = failing_study().alpha()
     out = result.to_parquet(tmp_path / "alpha")
     assert {p.name for p in out.iterdir()} == {
@@ -146,8 +148,9 @@ def test_bootstrap_output_carries_provenance_and_seed(tmp_path: Path) -> None:
     tables = boot.tables()
     assert len(tables["replicates"]) == 40 * len(result.estimates)
     assert list(tables["replicates"].columns) == ["estimate", "replicate", "alpha"]
-    boot.to_parquet(tmp_path / "boot")
-    assert (tmp_path / "boot" / "replicates.parquet").exists()
+    if importlib.util.find_spec("pyarrow") is not None:
+        boot.to_parquet(tmp_path / "boot")
+        assert (tmp_path / "boot" / "replicates.parquet").exists()
 
 
 def test_comparison_output(tmp_path: Path) -> None:

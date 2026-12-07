@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
 from pathlib import Path
@@ -128,11 +129,12 @@ def test_gwet_missing_policies_and_serialization(tmp_path: Path) -> None:
     assert payload["coefficient"] == "AC1"
     assert "Gwet's AC1" in res.summary()
 
-    pq_dir = tmp_path / "gwet_pq"
-    res.to_parquet(pq_dir)
-    assert (pq_dir / "estimates.parquet").exists()
-    assert (pq_dir / "weights.parquet").exists()
-    assert (pq_dir / "result.json").exists()
+    if importlib.util.find_spec("pyarrow") is not None:
+        pq_dir = tmp_path / "gwet_pq"
+        res.to_parquet(pq_dir)
+        assert (pq_dir / "estimates.parquet").exists()
+        assert (pq_dir / "weights.parquet").exists()
+        assert (pq_dir / "result.json").exists()
 
 
 def test_gwet_bootstrap_matches_naive_unit_resampling_and_supports_bca() -> None:

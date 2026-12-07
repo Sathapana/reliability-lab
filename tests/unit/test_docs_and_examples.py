@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib.util
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -19,12 +21,17 @@ def test_all_example_scripts_run_cleanly() -> None:
     examples_dir = REPO_ROOT / "examples"
     scripts = sorted(examples_dir.glob("*.py"))
     assert len(scripts) >= 6
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
     for script in scripts:
+        if script.name == "splits.py" and importlib.util.find_spec("sklearn") is None:
+            continue
         proc = subprocess.run(
             [sys.executable, str(script)],
             cwd=str(REPO_ROOT),
+            env=env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         assert proc.returncode == 0, f"{script.name} failed:\n{proc.stderr}"

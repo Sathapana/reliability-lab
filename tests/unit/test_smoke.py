@@ -15,6 +15,8 @@ def test_version_is_exposed() -> None:
 
 @pytest.mark.parametrize("script", ["quickstart.py", "simulated.py", "llm_judge.py", "splits.py"])
 def test_examples_run_end_to_end(script: str, capsys: pytest.CaptureFixture[str]) -> None:
+    if script == "splits.py":
+        pytest.importorskip("sklearn")
     runpy.run_path(str(EXAMPLES_DIR / script), run_name="__main__")
     captured = capsys.readouterr()
     assert captured.out.strip()

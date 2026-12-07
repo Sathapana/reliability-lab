@@ -521,9 +521,11 @@ def _validate_nonneg_numeric(
         )
     present_arr = present.to_numpy(dtype=bool)
     if whole:
-        obj = np.where(present_arr, np.rint(arr).astype(np.int64).astype(object), None)
+        obj = np.full(len(arr), None, dtype=object)
+        obj[present_arr] = np.rint(arr[present_arr]).astype(np.int64)
         return pd.Series(obj, index=index, dtype=object)
-    obj_f = np.where(present_arr, arr.astype(object), None)
+    obj_f = np.full(len(arr), None, dtype=object)
+    obj_f[present_arr] = arr[present_arr]
     return pd.Series(obj_f, index=index, dtype=object)
 
 
