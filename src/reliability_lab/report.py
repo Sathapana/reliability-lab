@@ -454,11 +454,17 @@ class AlphaResult:
             f"coding density {cov.coding_density:.3f}",
             f"status: {status}",
             "",
-            f"{'estimate':<26}{'alpha':>8}{'D_o':>9}{'D_e':>9}{'agreement':>11}{'pairable':>10}",
         ]
-        for e in self.estimates.values():
+        # D_o and D_e are not bounded by 1 (an interval or ordinal metric can make them
+        # five digits or more), so size their columns to keep at least two spaces between.
+        ests = list(self.estimates.values())
+        w = max(9, *(len(_fmt(v)) + 2 for e in ests for v in (e.d_o, e.d_e)))
+        lines.append(
+            f"{'estimate':<26}{'alpha':>8}{'D_o':>{w}}{'D_e':>{w}}{'agreement':>11}{'pairable':>10}"
+        )
+        for e in ests:
             lines.append(
-                f"{e.name:<26}{_fmt(e.alpha):>8}{_fmt(e.d_o):>9}{_fmt(e.d_e):>9}"
+                f"{e.name:<26}{_fmt(e.alpha):>8}{_fmt(e.d_o):>{w}}{_fmt(e.d_e):>{w}}"
                 f"{_fmt(e.observed_agreement):>11}{e.n_pairable_values:>10}"
             )
         primary = self.estimates["as_missing"]

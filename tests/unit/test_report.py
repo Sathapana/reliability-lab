@@ -73,3 +73,26 @@ def test_skew_warning_is_raised_and_recorded() -> None:
         result = study.alpha()
     assert result.warnings[-1].category == "CategorySkewWarning"
     assert result["as_missing"].observed_agreement == pytest.approx(0.95)
+
+
+def test_summary_columns_stay_separate_for_large_disagreements() -> None:
+    # Ordinal D_o and D_e grow with the number of pairable values and reach five
+    # digits here; they must not run into the alpha column in summary().
+    ratings = reliability_lab.simulate_ratings(
+        "ordinal", [1, 2, 3, 4, 5], n_units=300, n_coders=3, alpha=0.8, random_state=1
+    )
+    result = ReliabilityStudy(
+        ratings,
+        measurement="ordinal",
+        values=[1, 2, 3, 4, 5],
+        coders="rater_id",
+        design="human_panel",
+    ).alpha()
+    est = result.estimates["as_missing"]
+    assert est.d_o >= 10_000
+    row = next(line for line in result.summary().splitlines() if line.startswith("as_missing "))
+    fields = row.split()
+    assert len(fields) == 6
+    assert float(fields[1]) == pytest.approx(est.alpha, abs=5e-4)
+    assert float(fields[2]) == pytest.approx(est.d_o, abs=5e-4)
+    assert float(fields[3]) == pytest.approx(est.d_e, abs=5e-4)

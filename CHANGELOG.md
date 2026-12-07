@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Fix**: `AlphaResult.summary()` sizes the `D_o` and `D_e` columns from their values, so five-digit disagreements (common for interval and ordinal data on a few hundred units) no longer run into the `alpha` column.
+
 ## 0.7.0
 
 Pre-1.0 hardening, modular architecture, zero-friction DX, and documentation site.
