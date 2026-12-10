@@ -17,7 +17,9 @@ const ready = (async () => {
   status(`Installing ${LIBRARY}…`);
   const micropip = pyodide.pyimport("micropip");
   await micropip.install(LIBRARY);
-  const source = await (await fetch("analysis.py")).text();
+  const response = await fetch("analysis.py");
+  if (!response.ok) throw new Error(`analysis.py could not be fetched (HTTP ${response.status})`);
+  const source = await response.text();
   pyodide.FS.writeFile("/home/pyodide/analysis.py", source);
   const analysis = pyodide.pyimport("analysis");
   const version = pyodide.runPython("import reliability_lab; reliability_lab.__version__");

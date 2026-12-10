@@ -2,8 +2,8 @@
 
 const $ = (id) => document.getElementById(id);
 const EXAMPLES = {
-  krippendorff: { file: "examples/krippendorff_2011.csv", measurement: "ordinal" },
-  sentiment: { file: "examples/sentiment_panel.csv", measurement: "nominal" },
+  krippendorff: { name: "krippendorff_2011.csv", measurement: "ordinal" },
+  sentiment: { name: "sentiment_panel.csv", measurement: "nominal" },
 };
 const NUMERIC = /^-?\d+(\.\d+)?(e-?\d+)?$/i;
 
@@ -13,8 +13,10 @@ const worker = new Worker("worker.js", { type: "module" });
 const pending = new Map();
 let nextId = 1;
 let engineReady = false;
+let engineError = null;
 
 function call(cmd, payload) {
+  if (engineError) return Promise.resolve({ ok: false, error: engineError });
   const id = nextId++;
   return new Promise((resolve) => {
     pending.set(id, resolve);
@@ -34,8 +36,7 @@ worker.onmessage = ({ data }) => {
     setEngine("ready", "Python ready");
     $("lib-version").textContent = data.version;
   } else if (data.type === "fatal") {
-    setEngine("failed", "Python failed to load");
-    showError(`Python could not start in this browser: ${data.error}`);
+    failEngine(`Python could not start in this browser: ${data.error}`);
   } else if (data.type === "result") {
     pending.get(data.id)?.(data.result);
     pending.delete(data.id);
@@ -44,12 +45,33 @@ worker.onmessage = ({ data }) => {
 
 worker.onerror = (event) => {
   event.preventDefault();
-  setEngine("failed", "Python failed to load");
-  showError("Python could not be downloaded (cdn.jsdelivr.net). Check your connection or "
+  failEngine("Python could not be downloaded (cdn.jsdelivr.net). Check your connection or "
     + "content blocker, then reload the page.");
 };
 
+// A failed start answers every waiting request, so no button is left hanging.
+function failEngine(message) {
+  engineError = message;
+  setEngine("failed", "Python failed to load");
+  showError(message);
+  setBusy("");
+  for (const resolve of pending.values()) resolve({ ok: false, error: message });
+  pending.clear();
+}
+
+window.addEventListener("unhandledrejection", (event) => {
+  setBusy("");
+  showError(`Something went wrong: ${event.reason?.message ?? event.reason}`);
+});
+
 // ------------------------------------------------------------------ helpers
+
+// The line under the file picker: what is loading, or what is loaded.
+function setBusy(text) {
+  const line = $("file-name");
+  line.textContent = text;
+  line.hidden = !text;
+}
 
 function showError(message) {
   const box = $("error");
@@ -129,15 +151,17 @@ function guessMeasurement(values) {
 
 async function loadTable(name, bytes, measurement) {
   showError("");
-  if (!engineReady) setEngine("busy", "Waiting for Python…");
+  setBusy(engineReady
+    ? `Opening ${name}…`
+    : `Opening ${name} as soon as Python has loaded (${$("engine-text").textContent})`);
   const ext = (name.match(/\.[^.]+$/) || [".csv"])[0].toLowerCase();
   const res = await call("inspect", { ext, bytes });
   if (!res.ok) {
+    setBusy("");
     showError(res.error);
     return;
   }
-  $("file-name").hidden = false;
-  $("file-name").textContent = `${name} · ${res.n_rows.toLocaleString()} rows`;
+  setBusy(`${name} · ${res.n_rows.toLocaleString()} rows`);
   const g = res.guesses;
   fillSelect($("unit"), res.columns, g.unit);
   fillSelect($("rater"), res.columns, g.rater);
@@ -178,9 +202,15 @@ drop.addEventListener("drop", async (e) => {
 
 document.querySelectorAll("[data-example]").forEach((button) => {
   button.addEventListener("click", async () => {
-    const ex = EXAMPLES[button.dataset.example];
-    const bytes = await (await fetch(ex.file)).arrayBuffer();
-    await loadTable(ex.file.split("/").pop(), bytes, ex.measurement);
+    const key = button.dataset.example;
+    const ex = EXAMPLES[key];
+    const text = window.EXAMPLE_DATA?.[key];
+    if (!text) {
+      showError("The example data did not load; reload the page.");
+      return;
+    }
+    const bytes = new TextEncoder().encode(text).buffer;
+    await loadTable(ex.name, bytes, ex.measurement);
   });
 });
 
