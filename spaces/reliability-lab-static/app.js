@@ -29,6 +29,10 @@ function setEngine(state, text) {
   $("engine-text").textContent = text;
 }
 
+if (typeof window.ANALYSIS_SOURCE === "string") {
+  worker.postMessage({ cmd: "init", payload: { source: window.ANALYSIS_SOURCE } });
+}
+
 worker.onmessage = ({ data }) => {
   if (data.type === "status") setEngine("", data.text);
   else if (data.type === "ready") {
@@ -313,3 +317,7 @@ document.querySelectorAll('[role="tab"]').forEach((tab) => {
     });
   });
 });
+
+if (typeof window.ANALYSIS_SOURCE !== "string") {
+  failEngine("The page did not load completely (analysis_source.js); reload the page.");
+}

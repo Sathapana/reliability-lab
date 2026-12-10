@@ -69,6 +69,7 @@ pip install "reliability-lab[parquet,plot]"
 | `worker.js`   | Loads Pyodide and `reliability-lab` in a Web Worker          |
 | `analysis.py` | The Python that the worker runs: builds the study, returns JSON |
 | `examples/`   | The two example tables                                       |
+| `analysis_source.js`, `examples.js` | `analysis.py` and the examples, embedded for the page; regenerate with `python build_assets.py` |
 
 To run it locally, serve this folder with any static server, for example
 `python -m http.server`, and open the printed address.

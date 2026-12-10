@@ -9,6 +9,11 @@ const LIBRARY = "reliability-lab==0.7.0";
 
 const status = (text) => self.postMessage({ type: "status", text });
 
+// The page sends analysis.py's source: a private Space answers the worker's own
+// requests with 401, so the worker fetches nothing from the Space.
+let receiveSource;
+const source = new Promise((resolve) => { receiveSource = resolve; });
+
 const ready = (async () => {
   status("Loading Python…");
   const pyodide = await loadPyodide();
@@ -17,10 +22,7 @@ const ready = (async () => {
   status(`Installing ${LIBRARY}…`);
   const micropip = pyodide.pyimport("micropip");
   await micropip.install(LIBRARY);
-  const response = await fetch("analysis.py");
-  if (!response.ok) throw new Error(`analysis.py could not be fetched (HTTP ${response.status})`);
-  const source = await response.text();
-  pyodide.FS.writeFile("/home/pyodide/analysis.py", source);
+  pyodide.FS.writeFile("/home/pyodide/analysis.py", await source);
   const analysis = pyodide.pyimport("analysis");
   const version = pyodide.runPython("import reliability_lab; reliability_lab.__version__");
   self.postMessage({ type: "ready", version });
@@ -31,6 +33,10 @@ ready.catch((err) => self.postMessage({ type: "fatal", error: String(err) }));
 
 self.onmessage = async ({ data }) => {
   const { id, cmd, payload } = data;
+  if (cmd === "init") {
+    receiveSource(payload.source);
+    return;
+  }
   try {
     const { pyodide, analysis } = await ready;
     let out;
