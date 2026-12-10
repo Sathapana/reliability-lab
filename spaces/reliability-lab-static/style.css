@@ -82,7 +82,7 @@ h1 { font-size: 20px; margin: 0 0 4px; font-weight: 650; }
 .step + .step { border-top: 1px solid var(--line); margin-top: 14px; }
 .step[disabled] { opacity: 0.5; }
 h3 { font-size: 14px; margin: 0 0 10px; font-weight: 650; display: flex; align-items: center; gap: 8px; }
-.num { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-size: 12px; }
+.step-num { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-size: 12px; }
 
 label { display: block; font-size: 13px; font-weight: 550; margin-bottom: 10px; }
 select, input[type="text"], input[type="number"] {
