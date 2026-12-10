@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>reliability-lab · Krippendorff's alpha</title>
   <meta name="description" content="Krippendorff's alpha for human and LLM ratings, computed in your browser with reliability-lab.">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=9ca1b1289a">
 </head>
 <body>
   <header class="top">
@@ -84,6 +84,7 @@
           <label>Seed<input id="seed" type="number" step="1" value="7"></label>
         </div>
         <button type="button" id="run" class="primary">Compute alpha</button>
+        <p id="run-status" class="run-status" role="status" aria-live="polite"></p>
       </fieldset>
     </section>
 
@@ -156,8 +157,8 @@
     <code>pip install reliability-lab</code> · <a href="https://github.com/Sathapana/reliability-lab" target="_blank" rel="noopener">Source</a>
   </footer>
 
-  <script src="analysis_source.js"></script>
-  <script src="examples.js"></script>
-  <script src="app.js"></script>
+  <script src="analysis_source.js?v=5ef59ef030"></script>
+  <script src="examples.js?v=6f976fe011"></script>
+  <script src="app.js?v=bddc036354"></script>
 </body>
 </html>

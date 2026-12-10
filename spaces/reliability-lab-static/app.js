@@ -9,7 +9,7 @@ const NUMERIC = /^-?\d+(\.\d+)?(e-?\d+)?$/i;
 
 // ------------------------------------------------------------------ worker
 
-const worker = new Worker("worker.js", { type: "module" });
+const worker = new Worker("worker.js?v=5c4ef9ca8f", { type: "module" });
 const pending = new Map();
 let nextId = 1;
 let engineReady = false;
@@ -166,6 +166,8 @@ async function loadTable(name, bytes, measurement) {
     return;
   }
   setBusy(`${name} · ${res.n_rows.toLocaleString()} rows`);
+  lastRun = null;
+  $("run-status").textContent = "";
   const g = res.guesses;
   fillSelect($("unit"), res.columns, g.unit);
   fillSelect($("rater"), res.columns, g.rater);
@@ -277,6 +279,40 @@ function renderResult(r) {
   $("output").hidden = false;
 }
 
+// Each run says so next to the button, since a repeat with the same settings and
+// seed gives the same numbers and would otherwise look like nothing happened.
+let runCount = 0;
+let lastRun = null;
+
+function reportRun(params, res) {
+  const line = $("run-status");
+  if (!res.ok) {
+    line.className = "run-status failed";
+    line.textContent = "Not computed: the message above the results says why.";
+    $("error").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    return;
+  }
+  runCount += 1;
+  const key = JSON.stringify(params);
+  const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const alpha = res.summary.alpha === null ? "undefined" : res.summary.alpha.toFixed(3);
+  let text = `Run ${runCount} at ${time}: alpha ${alpha}.`;
+  if (lastRun === key) {
+    text += " Same settings as the previous run, so the same result: the seed fixes the resamples.";
+  }
+  lastRun = key;
+  line.className = "run-status";
+  line.textContent = text;
+  const hero = document.querySelector(".hero");
+  hero.classList.remove("updated");
+  void hero.offsetWidth; // restart the highlight
+  hero.classList.add("updated");
+  const box = hero.getBoundingClientRect();
+  if (box.bottom < 0 || box.top > window.innerHeight) {
+    hero.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+}
+
 $("run").addEventListener("click", async () => {
   showError("");
   const button = $("run");
@@ -284,7 +320,7 @@ $("run").addEventListener("click", async () => {
   button.textContent = "Computing…";
   setEngine("busy", "Computing…");
   try {
-    const res = await call("run", {
+    const params = {
       unit: $("unit").value,
       rater: $("rater").value,
       value: $("value").value,
@@ -296,9 +332,11 @@ $("run").addEventListener("click", async () => {
       scheme: $("scheme").value,
       n_resamples: Number($("resamples").value) || 1000,
       seed: Number($("seed").value) || 0,
-    });
+    };
+    const res = await call("run", params);
     if (res.ok) renderResult(res);
     else showError(res.error);
+    reportRun(params, res);
   } finally {
     button.disabled = false;
     button.textContent = "Compute alpha";
