@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>reliability-lab · Krippendorff's alpha</title>
+  <meta name="description" content="Krippendorff's alpha for human and LLM ratings, computed in your browser with reliability-lab.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="wrap top-inner">
+      <div>
+        <h1>reliability-lab <span class="muted">· Krippendorff's alpha</span></h1>
+        <p class="lede">How far do your coders agree? Human annotators, LLM judges, or both.
+          Python runs in this tab: <strong>your file never leaves your browser.</strong></p>
+      </div>
+      <div id="engine" class="pill" role="status" aria-live="polite"><span class="dot"></span><span id="engine-text">Starting…</span></div>
+    </div>
+  </header>
+
+  <main class="wrap grid">
+    <section class="panel" aria-labelledby="setup-title">
+      <h2 id="setup-title" class="sr-only">Study setup</h2>
+
+      <div class="step">
+        <h3><span class="num">1</span> Ratings table</h3>
+        <label class="drop" id="drop">
+          <input type="file" id="file" accept=".csv,.tsv,.txt,.jsonl,.ndjson,.json">
+          <span class="drop-main">Choose a file or drop it here</span>
+          <span class="drop-sub">Long form, one row per rating · CSV, TSV or JSONL</span>
+        </label>
+        <div class="examples">
+          <span class="muted small">Or try:</span>
+          <button type="button" class="link" data-example="krippendorff">Krippendorff (2011)</button>
+          <button type="button" class="link" data-example="sentiment">Sentiment panel</button>
+        </div>
+        <p id="file-name" class="small muted" hidden></p>
+      </div>
+
+      <fieldset class="step" id="mapping" disabled>
+        <h3><span class="num">2</span> Columns</h3>
+        <div class="two">
+          <label>Unit<select id="unit"></select></label>
+          <label>Rater<select id="rater"></select></label>
+          <label>Value<select id="value"></select></label>
+          <label>Status <span class="muted">(optional)</span><select id="status"></select></label>
+        </div>
+      </fieldset>
+
+      <fieldset class="step" id="settings" disabled>
+        <h3><span class="num">3</span> Study</h3>
+        <label>Measurement level
+          <select id="measurement">
+            <option value="nominal">nominal: categories without order</option>
+            <option value="ordinal">ordinal: ordered categories</option>
+            <option value="interval">interval: equal steps</option>
+            <option value="ratio">ratio: equal steps with a true zero</option>
+          </select>
+        </label>
+        <label>Scale values
+          <input id="values" type="text" autocomplete="off" spellcheck="false">
+          <span class="hint">Comma-separated, in scale order. Filled from the data; add values nobody used if they belong to the scale.</span>
+        </label>
+        <div class="two">
+          <label>Abstentions count as
+            <input id="abstain" type="text" value="missing" list="as-options" autocomplete="off">
+          </label>
+          <label>Inapplicable counts as
+            <input id="inapplicable" type="text" value="missing" list="as-options" autocomplete="off">
+          </label>
+          <datalist id="as-options"><option value="missing"></option></datalist>
+        </div>
+        <label>Bootstrap interval
+          <select id="scheme">
+            <option value="units">units: these coders, new units</option>
+            <option value="two_way">two_way: new coders, new units</option>
+            <option value="kalpha">kalpha: Krippendorff's KALPHA</option>
+            <option value="none">none</option>
+          </select>
+        </label>
+        <div class="two">
+          <label>Resamples<input id="resamples" type="number" min="100" max="5000" step="100" value="1000"></label>
+          <label>Seed<input id="seed" type="number" step="1" value="7"></label>
+        </div>
+        <button type="button" id="run" class="primary">Compute alpha</button>
+      </fieldset>
+    </section>
+
+    <section class="results" aria-labelledby="results-title">
+      <h2 id="results-title" class="sr-only">Results</h2>
+      <div id="error" class="error" role="alert" hidden></div>
+
+      <div id="empty" class="empty">
+        <p><strong>Upload a table or pick an example.</strong></p>
+        <p class="muted">Each row is one rating attempt: a unit, a rater, a value, and optionally a
+          <code>status</code> of <code>observed</code>, <code>abstained</code>, <code>inapplicable</code>,
+          <code>parse_error</code> or <code>provider_error</code>.</p>
+        <div id="preview" class="table-wrap"></div>
+      </div>
+
+      <div id="output" hidden>
+        <div class="hero">
+          <div>
+            <div class="alpha-label">Krippendorff's alpha <span class="muted" id="alpha-sub"></span></div>
+            <div class="alpha" id="alpha"></div>
+            <div class="interval" id="interval"></div>
+          </div>
+          <dl class="facts" id="facts"></dl>
+        </div>
+        <div id="messages"></div>
+
+        <div class="tabs" role="tablist">
+          <button role="tab" aria-selected="true" data-tab="estimates">Estimates</button>
+          <button role="tab" aria-selected="false" data-tab="units">Units to adjudicate</button>
+          <button role="tab" aria-selected="false" data-tab="coverage">Coverage</button>
+          <button role="tab" aria-selected="false" data-tab="influence">Coder influence</button>
+          <button role="tab" aria-selected="false" data-tab="coincidence">Coincidences</button>
+        </div>
+        <div class="tab-panels">
+          <div role="tabpanel" data-panel="estimates">
+            <p class="hint">One row per missing-data policy. <code>as_missing</code> treats failed attempts as missing, the classic treatment.</p>
+            <div class="table-wrap" id="t-estimates"></div>
+          </div>
+          <div role="tabpanel" data-panel="units" hidden>
+            <p class="hint">Units ranked by their share of the observed disagreement (<code>d_o_contribution</code>). Adjudicate from the top.</p>
+            <div class="table-wrap" id="t-units"></div>
+          </div>
+          <div role="tabpanel" data-panel="coverage" hidden>
+            <p class="hint">Per coder: how many units they rated, and how their attempts ended.</p>
+            <div class="table-wrap" id="t-coverage"></div>
+          </div>
+          <div role="tabpanel" data-panel="influence" hidden>
+            <p class="hint">Leave-one-coder-out jackknife: alpha without each coder. A large positive influence means that coder agrees with the others most.</p>
+            <div class="table-wrap" id="t-influence"></div>
+          </div>
+          <div role="tabpanel" data-panel="coincidence" hidden>
+            <p class="hint">Observed coincidences against those expected by chance. Alpha rises when the observed matrix is heavier on the diagonal than the expected one.</p>
+            <div class="matrices" id="t-coincidence"></div>
+          </div>
+        </div>
+
+        <div class="downloads">
+          <a id="dl-json" class="button" download="reliability_report.json">Download JSON report</a>
+          <a id="dl-md" class="button" download="reliability_report.md">Download Markdown</a>
+        </div>
+        <p class="caveat">Reliability is not validity: coders can agree consistently and still be wrong in the same way.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap foot small muted">
+    Computed by <a href="https://pypi.org/project/reliability-lab/" target="_blank" rel="noopener">reliability-lab</a>
+    <span id="lib-version"></span> on <a href="https://pyodide.org" target="_blank" rel="noopener">Pyodide</a>.
+    Repeatability and inter-model designs, trace sidecars and paired comparisons are in the Python library:
+    <code>pip install reliability-lab</code> · <a href="https://github.com/Sathapana/reliability-lab" target="_blank" rel="noopener">Source</a>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
