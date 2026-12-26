@@ -7,7 +7,7 @@ sdk: static
 app_file: index.html
 pinned: false
 license: bsd-3-clause
-short_description: Krippendorff's alpha for human and LLM ratings
+short_description: Krippendorff's alpha and human-LLM alignment in your browser
 tags:
   - evaluation
   - annotation
@@ -17,45 +17,59 @@ tags:
   - pyodide
 ---
 
-# reliability-lab: Krippendorff's alpha
+# reliability-lab: Krippendorff's alpha & human–LLM alignment
 
-An interactive demo of [`reliability-lab`](https://pypi.org/project/reliability-lab/), a
-study-design library for the reliability of LLM and human judgments
-([source](https://github.com/Sathapana/reliability-lab)).
+An interactive demo of [`reliability-lab`](https://pypi.org/project/reliability-lab/)
+(`reliability-lab==0.8.0`), a study-design library for the reliability of LLM and human
+judgments ([source](https://github.com/Sathapana/reliability-lab)).
 
 The page runs Python in your browser with [Pyodide](https://pyodide.org): it installs
-`reliability-lab` from PyPI into the tab, and **your file is never uploaded anywhere**.
+`reliability-lab==0.8.0` from PyPI into the tab, and **your file is never uploaded anywhere**.
 The first load takes a few seconds while Python and scipy download.
 
 Upload a long-form ratings table, one row per rating:
 
-| unit   | rater | value    | status (optional) |
-|--------|-------|----------|-------------------|
-| text_1 | ann   | positive | observed          |
-| text_1 | bob   |          | abstained         |
-| text_1 | llm   |          | parse_error       |
+| unit_id | rater_id    | value | status (optional) | model_id (optional) | condition_id (optional) |
+|---------|-------------|-------|-------------------|---------------------|-------------------------|
+| u01     | h1          | 4     | observed          |                     |                         |
+| u01     | consensus   | 4     | observed          |                     |                         |
+| u01     | gpt-4o-mini |       | parse_error       | gpt-4o-mini         | rubric_v1               |
 
 `status` takes `observed`, `abstained`, `inapplicable`, `parse_error` or
 `provider_error`. Without it, every row must have a value.
 
-The page reports:
+## Supported designs & features
 
-- alpha under every missing-data policy (failed attempts as missing, as a category, and
-  the pessimistic and optimistic bounds), with observed and expected disagreement;
-- the units with the largest share of the disagreement, to adjudicate first;
-- coverage, abstention and error rates per coder;
-- a bootstrap interval by the scheme you choose (`units`, `two_way` or `kalpha`) and a
-  leave-one-coder-out jackknife with each coder's influence;
-- the observed and expected coincidence matrices;
-- a JSON and Markdown report to download.
+- **Study designs**:
+  - `human_panel` — inter-coder reliability of a human panel (`coders=CoderSpec("rater_id")`).
+  - `inter_model` — agreement across LLM models (`coders=CoderSpec("model_id")`).
+  - `human_llm_alignment` — evaluates LLM judges against a human reference without ever
+    pooling human and LLM ratings into one alpha. Reports averaged 2-coder LLM–human
+    alpha, the human pairwise baseline, the paired `alignment_gap`, optional separate
+    consensus alignment, and status-aware confusion heatmaps (including `abstained` and
+    `parse_error` columns). Mixed tables with both null and non-null `model_id` rows
+    auto-detect `human_llm_alignment`.
+- **Measurement levels**: `nominal`, `ordinal`, `interval`, `ratio`, and `bipolar`.
+- **Missing-data policies**: `as_missing`, `as_category` (nominal), and
+  `sensitivity_pessimistic` / `sensitivity_optimistic`.
+- **Bootstrap intervals**: `units`, `two_way`, or `kalpha` schemes (paired unit bootstrap
+  for `human_llm_alignment`), with `percentile` or `bca` (bias-corrected and accelerated,
+  with automatic percentile fallback via `on_undefined="percentile"`).
+- **Diagnostics & exports**: units to adjudicate (`d_o_contribution`), per-coder coverage
+  and error rates, leave-one-coder-out jackknife (or LLM–human pairs breakdown),
+  coincidence or status-aware confusion heatmaps, and downloadable JSON and Markdown
+  reports.
 
-Two examples are built in: Krippendorff's (2011) four-observer data, which reproduces the
-published ordinal alpha of 0.815, and a simulated three-annotator sentiment panel with
-abstentions and parse errors.
+Three examples are built in:
 
-This demo covers human panels (coders are the rater column). Repeatability, inter-model
-designs, trace sidecars and paired comparisons of judge configurations are in the Python
-library:
+1. **Krippendorff (2011)** — four-observer ordinal table reproducing the published alpha of 0.815.
+2. **Sentiment panel** — simulated three-annotator nominal panel with abstentions and parse errors.
+3. **Human + LLM audit** — 28-unit ordinal table with three humans (`h1`, `h2`, `h3`), an
+   adjudicated `consensus` row, and `gpt-4o-mini` (`rubric_v1`) with abstentions and parse
+   errors to test `human_llm_alignment` in one click.
+
+Repeatability, prompt/order robustness, trace sidecars, dev/test splits, and paired
+configuration comparisons are in the Python library:
 
 ```bash
 pip install "reliability-lab[parquet,plot]"
@@ -66,9 +80,9 @@ pip install "reliability-lab[parquet,plot]"
 | File          | Role                                                         |
 |---------------|--------------------------------------------------------------|
 | `index.html`, `style.css`, `app.js` | The page                               |
-| `worker.js`   | Loads Pyodide and `reliability-lab` in a Web Worker          |
+| `worker.js`   | Loads Pyodide and `reliability-lab==0.8.0` in a Web Worker   |
 | `analysis.py` | The Python that the worker runs: builds the study, returns JSON |
-| `examples/`   | The two example tables                                       |
+| `examples/`   | The three example tables                                     |
 | `analysis_source.js`, `examples.js` | `analysis.py` and the examples, embedded for the page; regenerate with `python build_assets.py` |
 
 To run it locally, serve this folder with any static server, for example

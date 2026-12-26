@@ -5,7 +5,7 @@
 // some embedded browsers, while import() works everywhere module workers do.
 import { loadPyodide } from "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs";
 
-const LIBRARY = "reliability-lab==0.7.0";
+const LIBRARY = "reliability-lab==0.8.0";
 
 const status = (text) => self.postMessage({ type: "status", text });
 

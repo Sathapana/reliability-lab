@@ -4,12 +4,13 @@ const $ = (id) => document.getElementById(id);
 const EXAMPLES = {
   krippendorff: { name: "krippendorff_2011.csv", measurement: "ordinal" },
   sentiment: { name: "sentiment_panel.csv", measurement: "nominal" },
+  human_llm_audit: { name: "human_llm_audit.csv", measurement: "ordinal" },
 };
 const NUMERIC = /^-?\d+(\.\d+)?(e-?\d+)?$/i;
 
 // ------------------------------------------------------------------ worker
 
-const worker = new Worker("worker.js?v=5c4ef9ca8f", { type: "module" });
+const worker = new Worker("worker.js?v=250a5dd5ae", { type: "module" });
 const pending = new Map();
 let nextId = 1;
 let engineReady = false;
@@ -99,6 +100,12 @@ function fmt(x, digits = 3) {
   return String(x);
 }
 
+function fmtSigned(x, digits = 3) {
+  if (x === null || x === undefined) return "–";
+  if (typeof x === "number") return `${x > 0 ? "+" : ""}${x.toFixed(digits)}`;
+  return String(x);
+}
+
 function renderTable(target, frame) {
   target.replaceChildren();
   if (!frame) return;
@@ -116,13 +123,13 @@ function renderTable(target, frame) {
   target.append(el("table", {}, el("thead", {}, head), el("tbody", {}, ...body)));
 }
 
-function renderMatrix(title, values, matrix) {
+function renderMatrix(title, rowLabels, colLabels, matrix, digits = 1) {
   const max = Math.max(...matrix.flat(), 1e-9);
-  const head = el("tr", {}, el("th", {}, ""), ...values.map((v) => el("th", { scope: "col" }, v)));
-  const rows = matrix.map((row, i) => el("tr", {}, el("th", { scope: "row" }, values[i]),
+  const head = el("tr", {}, el("th", {}, ""), ...colLabels.map((v) => el("th", { scope: "col" }, v)));
+  const rows = matrix.map((row, i) => el("tr", {}, el("th", { scope: "row" }, rowLabels[i]),
     ...row.map((x) => {
       const share = x / max;
-      const td = el("td", { class: "cell" }, x.toFixed(1));
+      const td = el("td", { class: "cell" }, digits === 0 ? String(Math.round(x)) : x.toFixed(digits));
       td.style.background = `rgba(var(--heat), ${(0.08 + 0.72 * share).toFixed(3)})`;
       if (share > 0.55) td.style.color = "var(--heat-text)";
       return td;
@@ -151,6 +158,39 @@ function guessMeasurement(values) {
   return values.length && values.every((v) => NUMERIC.test(v)) ? "ordinal" : "nominal";
 }
 
+function syncControls() {
+  const design = $("design").value;
+  const isAlignment = design === "human_llm_alignment";
+  $("consensus-wrap").hidden = !isAlignment;
+
+  // Alignment always uses paired unit resampling; disable non-unit schemes.
+  const schemeSel = $("scheme");
+  for (const opt of schemeSel.options) {
+    if (opt.value === "two_way" || opt.value === "kalpha") {
+      opt.disabled = isAlignment;
+    }
+  }
+  if (isAlignment && (schemeSel.value === "two_way" || schemeSel.value === "kalpha")) {
+    schemeSel.value = "units";
+  }
+
+  // BCa is available for the units scheme only.
+  const methodSel = $("method");
+  const allowBca = schemeSel.value === "units";
+  for (const opt of methodSel.options) {
+    if (opt.value === "bca") opt.disabled = !allowBca;
+  }
+  if (!allowBca && methodSel.value === "bca") {
+    methodSel.value = "percentile";
+  }
+  methodSel.disabled = schemeSel.value === "none";
+
+  const btn = $("run");
+  if (!btn.disabled) {
+    btn.textContent = isAlignment ? "Compute alignment" : "Compute alpha";
+  }
+}
+
 // ------------------------------------------------------------------ loading
 
 async function loadTable(name, bytes, measurement) {
@@ -173,11 +213,16 @@ async function loadTable(name, bytes, measurement) {
   fillSelect($("rater"), res.columns, g.rater);
   fillSelect($("value"), res.columns, g.value);
   fillSelect($("status"), res.columns, g.status, true);
+  fillSelect($("model_id"), res.columns, g.model_id, true);
+  fillSelect($("condition_id"), res.columns, g.condition_id, true);
+  $("design").value = res.design || "human_panel";
+  $("consensus").value = res.consensus || "";
   $("values").value = res.values.join(", ");
   setAsOptions(res.values);
   $("measurement").value = measurement || guessMeasurement(res.values);
   $("mapping").disabled = false;
   $("settings").disabled = false;
+  syncControls();
   $("output").hidden = true;
   $("empty").hidden = false;
   renderTable($("preview"), res.preview);
@@ -222,33 +267,17 @@ document.querySelectorAll("[data-example]").forEach((button) => {
 
 $("value").addEventListener("change", refreshValues);
 $("status").addEventListener("change", refreshValues);
+$("design").addEventListener("change", syncControls);
+$("scheme").addEventListener("change", syncControls);
 
 // ------------------------------------------------------------------ analysis
 
-function renderResult(r) {
-  const s = r.summary;
-  $("alpha").textContent = s.alpha === null ? "undefined" : s.alpha.toFixed(3);
-  $("alpha-sub").textContent = `· ${s.measurement} · failed attempts as missing`;
-  const iv = s.interval;
-  $("interval").replaceChildren(iv
-    ? el("span", {}, `${Math.round(iv.confidence * 100)}% interval `,
-      el("strong", {}, `${fmt(iv.low)} to ${fmt(iv.high)}`),
-      ` · ${iv.scheme}, ${iv.method}, ${iv.n_resamples.toLocaleString()} resamples`)
-    : "No interval requested");
-
-  const facts = [
-    ["Units", s.n_units.toLocaleString()], ["Coders", s.n_coders],
-    ["Ratings", s.n_ratings.toLocaleString()],
-    ["Coding density", fmt(s.coding_density, 2)], ["Observed agreement", fmt(s.observed_agreement)],
-  ];
-  $("facts").replaceChildren(...facts.map(([k, v]) =>
-    el("div", {}, el("dt", {}, k), el("dd", {}, String(v)))));
-
+function renderMessages(r, undefinedReason) {
   const messages = $("messages");
   messages.replaceChildren();
-  if (s.undefined_reason) {
+  if (undefinedReason) {
     messages.append(el("div", { class: "note warn" }, el("strong", {}, "Alpha is undefined: "),
-      s.undefined_reason));
+      undefinedReason));
   }
   if (r.warnings.length) {
     messages.append(el("div", { class: "note warn" }, el("strong", {}, "Warnings"),
@@ -258,6 +287,133 @@ function renderResult(r) {
     messages.append(el("div", { class: "note info" },
       el("ul", {}, ...r.notes.map((n) => el("li", {}, n)))));
   }
+}
+
+function renderAlignmentResult(r) {
+  const s = r.summary;
+  const hasHumans = s.n_humans > 0;
+  $("alpha-title").textContent = hasHumans ? "LLM–human alignment" : "Consensus alignment";
+  $("alpha-sub").textContent = `· ${s.measurement} · ${s.primary_llm || "LLM"} · failed attempts as missing`;
+  $("alpha").textContent = s.alpha === null ? "undefined" : s.alpha.toFixed(3);
+
+  const iv = s.interval;
+  if (iv) {
+    const pct = Math.round(iv.confidence * 100);
+    const methodLabel = iv.method_used && iv.method_used !== iv.method
+      ? `${iv.method}→${iv.method_used}`
+      : iv.method;
+    const parts = [
+      `${pct}% CI `,
+      el("strong", {}, `${fmt(iv.low)} to ${fmt(iv.high)}`),
+    ];
+    if (iv.alignment_gap && (iv.alignment_gap.low !== null || iv.alignment_gap.high !== null)) {
+      parts.push(
+        ` · gap ${fmtSigned(s.alignment_gap)} (${pct}% paired CI `,
+        el("strong", {}, `${fmtSigned(iv.alignment_gap.low)} to ${fmtSigned(iv.alignment_gap.high)}`),
+        ")",
+      );
+    }
+    parts.push(` · ${iv.scheme}, ${methodLabel}, ${iv.n_resamples.toLocaleString()} resamples`);
+    $("interval").replaceChildren(el("span", {}, ...parts));
+  } else {
+    $("interval").textContent = "No interval requested";
+  }
+
+  const facts = [];
+  if (s.alpha_human_human !== null) facts.push(["Human pairwise", fmt(s.alpha_human_human)]);
+  if (s.alignment_gap !== null) facts.push(["Alignment gap", fmtSigned(s.alignment_gap)]);
+  if (s.has_consensus) facts.push(["Consensus alpha", fmt(s.alpha_consensus)]);
+  if (s.mean_shift !== null) facts.push(["Mean shift", fmtSigned(s.mean_shift)]);
+  facts.push(["Units", s.n_units.toLocaleString()]);
+  facts.push(["Humans / LLMs", `${s.n_humans} / ${s.n_llms}`]);
+  $("facts").replaceChildren(...facts.map(([k, v]) =>
+    el("div", {}, el("dt", {}, k), el("dd", {}, String(v)))));
+
+  renderMessages(r, null);
+
+  $("tab-estimates").textContent = "Alignment";
+  $("tab-units").textContent = "Human panel units";
+  $("tab-coverage").textContent = "Coverage";
+  $("tab-influence").textContent = "LLM–human pairs";
+  $("tab-coincidence").textContent = "Confusion";
+
+  $("hint-estimates").textContent = "Averaged 2-coder LLM–human alpha compared against the human pairwise baseline (alignment_gap = alpha_llm_human − alpha_human_human). Human and LLM ratings are never pooled.";
+  $("hint-units").textContent = "Human panel units ranked by their share of human observed disagreement (d_o_contribution). Adjudicate from the top.";
+  $("hint-coverage").textContent = "Per coder across human, consensus, and LLM roles: how many units each rated, and how attempts ended.";
+  $("hint-influence").textContent = "Per-pair 2-coder alpha between each LLM judge and each individual human coder, alongside human–human pairs.";
+  $("hint-coincidence").textContent = "Status-aware confusion matrices: rows are observed reference ratings; columns are LLM outcomes, including abstentions and errors.";
+
+  renderTable($("t-estimates"), r.estimates);
+  if (r.consensus_estimates) {
+    $("t-consensus-title").textContent = `Consensus alignment (reference: ${s.consensus_coder})`;
+    renderTable($("t-consensus"), r.consensus_estimates);
+    $("t-consensus-wrap").hidden = false;
+  } else {
+    $("t-consensus").replaceChildren();
+    $("t-consensus-wrap").hidden = true;
+  }
+
+  renderTable($("t-units"), r.per_unit);
+  renderTable($("t-coverage"), r.coverage);
+  renderTable($("t-influence"), r.influence);
+  if (r.human_pairs) {
+    renderTable($("t-human-pairs"), r.human_pairs);
+    $("t-human-pairs-wrap").hidden = false;
+  } else {
+    $("t-human-pairs").replaceChildren();
+    $("t-human-pairs-wrap").hidden = true;
+  }
+
+  const matrices = (r.confusion || []).map((m) =>
+    renderMatrix(m.title, m.rows, m.cols, m.matrix, 0));
+  $("t-coincidence").replaceChildren(...matrices);
+}
+
+function renderAlphaResult(r) {
+  const s = r.summary;
+  $("alpha-title").textContent = "Krippendorff's alpha";
+  $("alpha").textContent = s.alpha === null ? "undefined" : s.alpha.toFixed(3);
+  $("alpha-sub").textContent = `· ${s.design} · ${s.measurement} · failed attempts as missing`;
+  const iv = s.interval;
+  if (iv) {
+    const methodLabel = iv.method_used && iv.method_used !== iv.method
+      ? `${iv.method}→${iv.method_used}`
+      : iv.method;
+    $("interval").replaceChildren(
+      el("span", {}, `${Math.round(iv.confidence * 100)}% interval `,
+        el("strong", {}, `${fmt(iv.low)} to ${fmt(iv.high)}`),
+        ` · ${iv.scheme}, ${methodLabel}, ${iv.n_resamples.toLocaleString()} resamples`),
+    );
+  } else {
+    $("interval").textContent = "No interval requested";
+  }
+
+  const facts = [
+    ["Units", s.n_units.toLocaleString()], ["Coders", s.n_coders],
+    ["Ratings", s.n_ratings.toLocaleString()],
+    ["Coding density", fmt(s.coding_density, 2)], ["Observed agreement", fmt(s.observed_agreement)],
+  ];
+  $("facts").replaceChildren(...facts.map(([k, v]) =>
+    el("div", {}, el("dt", {}, k), el("dd", {}, String(v)))));
+
+  renderMessages(r, s.undefined_reason);
+
+  $("tab-estimates").textContent = "Estimates";
+  $("tab-units").textContent = "Units to adjudicate";
+  $("tab-coverage").textContent = "Coverage";
+  $("tab-influence").textContent = "Coder influence";
+  $("tab-coincidence").textContent = "Coincidences";
+
+  $("hint-estimates").innerHTML = "One row per missing-data policy. <code>as_missing</code> treats failed attempts as missing, the classic treatment.";
+  $("hint-units").innerHTML = "Units ranked by their share of the observed disagreement (<code>d_o_contribution</code>). Adjudicate from the top.";
+  $("hint-coverage").textContent = "Per coder: how many units they rated, and how their attempts ended.";
+  $("hint-influence").textContent = "Leave-one-coder-out jackknife: alpha without each coder. A large positive influence means that coder agrees with the others most.";
+  $("hint-coincidence").textContent = "Observed coincidences against those expected by chance. Alpha rises when the observed matrix is heavier on the diagonal than the expected one.";
+
+  $("t-consensus").replaceChildren();
+  $("t-consensus-wrap").hidden = true;
+  $("t-human-pairs").replaceChildren();
+  $("t-human-pairs-wrap").hidden = true;
 
   renderTable($("t-estimates"), r.estimates);
   renderTable($("t-units"), r.per_unit);
@@ -266,8 +422,13 @@ function renderResult(r) {
   else $("t-influence").replaceChildren(el("p", { class: "hint" }, "The coder jackknife needs at least 3 coders."));
   const c = r.coincidence;
   $("t-coincidence").replaceChildren(
-    renderMatrix("Observed", c.values, c.observed),
-    renderMatrix("Expected by chance", c.values, c.expected));
+    renderMatrix("Observed", c.values, c.values, c.observed, 1),
+    renderMatrix("Expected by chance", c.values, c.values, c.expected, 1));
+}
+
+function renderResult(r) {
+  if (r.mode === "alignment") renderAlignmentResult(r);
+  else renderAlphaResult(r);
 
   for (const [id, text, type] of [["dl-json", r.report_json, "application/json"],
     ["dl-md", r.report_md, "text/markdown"]]) {
@@ -296,7 +457,13 @@ function reportRun(params, res) {
   const key = JSON.stringify(params);
   const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   const alpha = res.summary.alpha === null ? "undefined" : res.summary.alpha.toFixed(3);
-  let text = `Run ${runCount} at ${time}: alpha ${alpha}.`;
+  let text;
+  if (res.mode === "alignment") {
+    const gap = res.summary.alignment_gap === null ? "" : ` (gap ${fmtSigned(res.summary.alignment_gap)})`;
+    text = `Run ${runCount} at ${time}: alignment ${alpha}${gap}.`;
+  } else {
+    text = `Run ${runCount} at ${time}: alpha ${alpha}.`;
+  }
   if (lastRun === key) {
     text += " Same settings as the previous run, so the same result: the seed fixes the resamples.";
   }
@@ -325,11 +492,16 @@ $("run").addEventListener("click", async () => {
       rater: $("rater").value,
       value: $("value").value,
       status: $("status").value || null,
+      model_id: $("model_id").value || null,
+      condition_id: $("condition_id").value || null,
+      design: $("design").value,
+      consensus: $("consensus").value.trim() || null,
       measurement: $("measurement").value,
       values: splitValues($("values").value),
       abstain_as: $("abstain").value,
       inapplicable_as: $("inapplicable").value,
       scheme: $("scheme").value,
+      method: $("method").value,
       n_resamples: Number($("resamples").value) || 1000,
       seed: Number($("seed").value) || 0,
     };
@@ -339,7 +511,7 @@ $("run").addEventListener("click", async () => {
     reportRun(params, res);
   } finally {
     button.disabled = false;
-    button.textContent = "Compute alpha";
+    syncControls();
     setEngine(engineReady ? "ready" : "", engineReady ? "Python ready" : "Loading…");
   }
 });

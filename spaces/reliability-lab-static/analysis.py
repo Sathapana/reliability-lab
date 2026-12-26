@@ -8,6 +8,7 @@ JavaScript side never handles Python objects.
 from __future__ import annotations
 
 import json
+import math
 import warnings
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from reliability_lab import (
     RatingFrame,
     ReliabilityLabError,
     ReliabilityStudy,
+    Status,
     __version__,
 )
 
@@ -32,7 +34,11 @@ GUESSES = {
     "rater": ("rater_id", "rater", "annotator", "coder", "observer", "judge", "model"),
     "value": ("value", "label", "score", "rating", "answer"),
     "status": ("status",),
+    "model_id": ("model_id", "model", "llm_model"),
+    "condition_id": ("condition_id", "condition", "prompt", "prompt_id"),
 }
+
+VALID_DESIGNS = ("human_panel", "inter_model", "human_llm_alignment")
 
 _TABLE: pd.DataFrame | None = None
 
@@ -52,6 +58,13 @@ def _error(message: str) -> str:
     return json.dumps({"ok": False, "error": message})
 
 
+def _finite(x: Any) -> float | None:
+    if x is None:
+        return None
+    val = float(x)
+    return None if not math.isfinite(val) else val
+
+
 def _frame(df: pd.DataFrame, digits: int = 4) -> dict[str, Any]:
     """A table as {columns, rows}, with NaN as null and numbers rounded."""
     split = json.loads(df.round(digits).to_json(orient="split", index=False))
@@ -61,6 +74,33 @@ def _frame(df: pd.DataFrame, digits: int = 4) -> dict[str, Any]:
 def _guess(columns: list[str], field: str) -> str | None:
     lowered = {c.lower(): c for c in columns}
     return next((lowered[n] for n in GUESSES[field] if n in lowered), None)
+
+
+def _non_empty_mask(series: pd.Series[Any]) -> pd.Series[bool]:
+    return series.notna() & (series.astype(str).str.strip() != "")
+
+
+def _detect_design(df: pd.DataFrame, guesses: dict[str, str | None]) -> tuple[str, str | None]:
+    """Infer the default study design and consensus rater from guessed columns."""
+    model_col = guesses.get("model_id")
+    if model_col and model_col in df.columns:
+        is_llm = _non_empty_mask(df[model_col])
+        if bool(is_llm.any()) and bool((~is_llm).any()):
+            consensus: str | None = None
+            rater_col = guesses.get("rater")
+            if rater_col and rater_col in df.columns:
+                human_raters = [str(v) for v in pd.unique(df.loc[~is_llm, rater_col].dropna())]
+                if "consensus" in human_raters:
+                    consensus = "consensus"
+                else:
+                    consensus = next(
+                        (r for r in human_raters if r.strip().lower() == "consensus"),
+                        None,
+                    )
+            return "human_llm_alignment", consensus
+        if bool(is_llm.all()):
+            return "inter_model", None
+    return "human_panel", None
 
 
 def _observed(df: pd.DataFrame, value: str | None, status: str | None) -> list[Any]:
@@ -120,6 +160,74 @@ def _read(path: str) -> pd.DataFrame:
     return df
 
 
+def _interval_payload(iv: Any) -> dict[str, Any] | None:
+    if iv is None:
+        return None
+    return {
+        "point": _finite(iv.point),
+        "low": _finite(iv.low),
+        "high": _finite(iv.high),
+        "method_used": iv.method_used,
+        "fallback_reason": iv.fallback_reason,
+        "undefined_reason": iv.undefined_reason,
+        "n_failed": int(iv.n_failed),
+    }
+
+
+def _alignment_coverage(
+    ratings: RatingFrame,
+    study: ReliabilityStudy,
+    res: Any,
+) -> pd.DataFrame:
+    """Build a unified per-coder coverage table across humans, consensus, and LLMs."""
+    frame = ratings.to_frame()
+    is_llm = ratings.is_llm
+    n_units = max(ratings.n_units, 1)
+    statuses = [s.value for s in Status]
+
+    coder_labels = frame["rater_id"].astype(str).to_numpy(dtype=object)
+    if is_llm.any():
+        llm_fields = list(study.coders.by)
+        llm_df = frame.loc[is_llm, llm_fields].astype(str)
+        if len(llm_fields) == 1:
+            llm_names = llm_df.iloc[:, 0].to_numpy(dtype=object)
+        else:
+            llm_names = llm_df.agg(" | ".join, axis=1).to_numpy(dtype=object)
+        coder_labels = coder_labels.copy()
+        coder_labels[is_llm] = llm_names
+
+    role_of: dict[str, str] = {}
+    ordered_coders: list[str] = []
+    for h in res.human_coders:
+        role_of[str(h)] = "human"
+        ordered_coders.append(str(h))
+    if res.consensus_coder is not None:
+        role_of[str(res.consensus_coder)] = "consensus"
+        ordered_coders.append(str(res.consensus_coder))
+    for llm in res.llm_coders:
+        role_of[str(llm)] = "llm"
+        ordered_coders.append(str(llm))
+
+    table = pd.crosstab(
+        pd.Series(coder_labels, name="coder"),
+        pd.Series(frame["status"].to_numpy(), name="status"),
+    ).reindex(index=ordered_coders, columns=statuses, fill_value=0)
+    table.columns.name = None
+
+    out = table.reset_index()
+    out.insert(0, "role", [role_of.get(c, "") for c in out["coder"]])
+    ratings_count = table.sum(axis=1).to_numpy()
+    out.insert(2, "ratings", ratings_count)
+    denom = pd.Series(ratings_count).replace(0, pd.NA)
+    out["coverage"] = table[Status.OBSERVED.value].to_numpy() / n_units
+    out["abstention_rate"] = (table[Status.ABSTAINED.value].to_numpy() / denom).astype(float)
+    out["error_rate"] = (
+        (table[Status.PARSE_ERROR.value].to_numpy() + table[Status.PROVIDER_ERROR.value].to_numpy())
+        / denom
+    ).astype(float)
+    return out
+
+
 # --------------------------------------------------------------------------- API
 
 
@@ -135,12 +243,15 @@ def inspect_table(path: str) -> str:
     _TABLE = df
     cols = list(df.columns)
     guesses = {f: _guess(cols, f) for f in GUESSES}
+    design, consensus = _detect_design(df, guesses)
     values = _observed(df, guesses["value"], guesses["status"])
     return _ok(
         {
             "columns": cols,
             "n_rows": len(df),
             "guesses": guesses,
+            "design": design,
+            "consensus": consensus,
             "values": [str(v) for v in values],
             "preview": _frame(df.head(8)),
         }
@@ -170,19 +281,34 @@ def _run(p: dict[str, Any]) -> dict[str, Any]:
         raise UserError("Load a ratings table or an example first.")
     unit, rater, value = p.get("unit"), p.get("rater"), p.get("value")
     status = p.get("status") or None
+    model_id = p.get("model_id") or None
+    condition_id = p.get("condition_id") or None
+    design = p.get("design") or "human_panel"
+    consensus = (p.get("consensus") or "").strip() or None
+    method = p.get("method") or "percentile"
+    on_undefined = "percentile" if method == "bca" else "nan"
+
     if not (unit and rater and value):
         raise UserError("Choose the unit, rater and value columns.")
     if len({unit, rater, value}) < 3:
         raise UserError("The unit, rater and value columns must be three different columns.")
+    if design not in VALID_DESIGNS:
+        raise UserError(f"Unsupported study design {design!r}; choose from {list(VALID_DESIGNS)}.")
+    if design in ("inter_model", "human_llm_alignment") and not model_id:
+        raise UserError(f"Choose the model column for the {design} design.")
+
     values = _parse_values(p.get("values", []), _observed(df, value, status))
     if len(values) < 2:
         raise UserError("Declare at least two values on the scale.")
     if len(values) > MAX_VALUES:
         raise UserError(f"This demo accepts up to {MAX_VALUES} scale values.")
-    declared = {}
+
+    declared: dict[str, Any] = {}
     for name in ("abstain_as", "inapplicable_as"):
         token = str(p.get(name) or "missing").strip()
         declared[name] = "missing" if token == "missing" else _parse_values([token], values)[0]
+
+    measurement = p.get("measurement", "nominal")
     scheme = p.get("scheme", "units")
     n_resamples = int(min(max(int(p.get("n_resamples", 1000)), 100), MAX_RESAMPLES))
     seed = int(p.get("seed", 7))
@@ -190,30 +316,280 @@ def _run(p: dict[str, Any]) -> dict[str, Any]:
     with warnings.catch_warnings():
         # Warnings are kept on the results and shown on the page.
         warnings.simplefilter("ignore")
-        ratings = RatingFrame.from_long(df, unit=unit, rater=rater, value=value, status=status)
-        study = ReliabilityStudy(
-            ratings,
-            measurement=p.get("measurement", "nominal"),
+        ratings = RatingFrame.from_long(
+            df,
+            unit=unit,
+            rater=rater,
+            value=value,
+            status=status,
+            model_id=model_id,
+            condition_id=condition_id,
+        )
+        if design == "human_llm_alignment":
+            return _run_alignment(
+                ratings=ratings,
+                measurement=measurement,
+                values=values,
+                consensus=consensus,
+                declared=declared,
+                scheme=scheme,
+                method=method,
+                on_undefined=on_undefined,
+                n_resamples=n_resamples,
+                seed=seed,
+            )
+        return _run_alpha(
+            ratings=ratings,
+            design=design,
+            measurement=measurement,
             values=values,
-            coders=CoderSpec(by="rater_id"),
-            design="human_panel",
-            **declared,
+            declared=declared,
+            scheme=scheme,
+            method=method,
+            on_undefined=on_undefined,
+            n_resamples=n_resamples,
+            seed=seed,
         )
-        result = study.alpha()
-        boot = (
-            None
-            if scheme == "none"
-            else result.bootstrap(scheme=scheme, n_resamples=n_resamples, random_state=seed)
+
+
+def _run_alignment(
+    *,
+    ratings: RatingFrame,
+    measurement: str,
+    values: list[Any],
+    consensus: str | None,
+    declared: dict[str, Any],
+    scheme: str,
+    method: str,
+    on_undefined: str,
+    n_resamples: int,
+    seed: int,
+) -> dict[str, Any]:
+    study = ReliabilityStudy(
+        ratings,
+        measurement=measurement,
+        values=values,
+        design="human_llm_alignment",
+        consensus=consensus,
+        **declared,
+    )
+    res = study.alignment()
+    boot = (
+        None
+        if scheme == "none"
+        else res.bootstrap(
+            n_resamples=n_resamples,
+            method=method,  # type: ignore[arg-type]
+            on_undefined=on_undefined,  # type: ignore[arg-type]
+            random_state=seed,
         )
-        jack = result.coder_jackknife() if result.coverage.n_coders >= 3 else None
+    )
+
+    first_llm = res.llm_coders[0] if res.llm_coders else None
+    alpha_llm_human: float | None = None
+    alignment_gap: float | None = None
+    alpha_human_human: float | None = _finite(res.human_pairwise.get("as_missing"))
+    alpha_consensus: float | None = None
+    mean_shift: float | None = None
+
+    if first_llm is not None and not res.averaged_alignment.empty:
+        prim = res.averaged_alignment[
+            (res.averaged_alignment["estimate"] == "as_missing")
+            & (res.averaged_alignment["llm_coder"] == first_llm)
+        ]
+        if not prim.empty:
+            row = prim.iloc[0]
+            alpha_llm_human = _finite(row["alpha_llm_human"])
+            alignment_gap = _finite(row["alignment_gap"])
+            alpha_human_human = _finite(row["alpha_human_human"])
+            mean_shift = _finite(row["mean_shift"])
+
+    if (
+        first_llm is not None
+        and res.consensus_alignment is not None
+        and not res.consensus_alignment.empty
+    ):
+        c_prim = res.consensus_alignment[
+            (res.consensus_alignment["estimate"] == "as_missing")
+            & (res.consensus_alignment["llm_coder"] == first_llm)
+        ]
+        if not c_prim.empty:
+            alpha_consensus = _finite(c_prim.iloc[0]["alpha_consensus"])
+            if mean_shift is None:
+                mean_shift = _finite(c_prim.iloc[0]["mean_shift"])
+
+    # Merge averaged_alignment and consensus_alignment with paired bootstrap intervals.
+    estimates = res.averaged_alignment.copy()
+    consensus_estimates = (
+        res.consensus_alignment.copy() if res.consensus_alignment is not None else None
+    )
+    if boot is not None:
+        bf = boot.to_frame()
+        if not estimates.empty:
+            lh_df = bf[bf["quantity"] == "llm_human"][
+                ["estimate", "llm_coder", "low", "high"]
+            ].rename(columns={"low": "llm_human_low", "high": "llm_human_high"})
+            gap_df = bf[bf["quantity"] == "alignment_gap"][
+                ["estimate", "llm_coder", "low", "high"]
+            ].rename(columns={"low": "gap_low", "high": "gap_high"})
+            estimates = estimates.merge(lh_df, on=["estimate", "llm_coder"], how="left")
+            if not gap_df.empty:
+                estimates = estimates.merge(gap_df, on=["estimate", "llm_coder"], how="left")
+        if consensus_estimates is not None and not consensus_estimates.empty:
+            cons_df = bf[bf["quantity"] == "consensus"][
+                ["estimate", "llm_coder", "low", "high", "n_failed"]
+            ]
+            consensus_estimates = consensus_estimates.merge(
+                cons_df, on=["estimate", "llm_coder"], how="left"
+            )
+
+    if estimates.empty and consensus_estimates is not None:
+        estimates = consensus_estimates
+
+    interval: dict[str, Any] | None = None
+    if boot is not None and first_llm is not None:
+        lh_iv = boot.llm_human.get(("as_missing", first_llm))
+        gap_iv = boot.alignment_gap.get(("as_missing", first_llm))
+        hh_iv = boot.human_pairwise.get("as_missing")
+        cons_iv = boot.consensus.get(("as_missing", first_llm))
+        primary_iv = lh_iv if lh_iv is not None else cons_iv
+        interval = {
+            "low": None if primary_iv is None else _finite(primary_iv.low),
+            "high": None if primary_iv is None else _finite(primary_iv.high),
+            "scheme": boot.scheme,
+            "method": boot.method,
+            "method_used": None if primary_iv is None else primary_iv.method_used,
+            "n_resamples": boot.n_resamples,
+            "confidence": boot.confidence,
+            "llm_human": _interval_payload(lh_iv),
+            "alignment_gap": _interval_payload(gap_iv),
+            "human_pairwise": _interval_payload(hh_iv),
+            "consensus": _interval_payload(cons_iv),
+        }
+
+    per_unit = (
+        res.human_alpha["as_missing"]
+        .per_unit.sort_values("d_o_contribution", ascending=False)
+        .head(25)
+        if res.human_alpha is not None
+        else res.llm_human_pairs
+    )
+    coverage = _alignment_coverage(ratings, study, res)
+
+    confusion: list[dict[str, Any]] = [
+        {
+            "title": f"{llm} vs human panel",
+            "rows": [str(r) for r in frame.index],
+            "cols": [str(c) for c in frame.columns],
+            "matrix": frame.to_numpy().tolist(),
+        }
+        for llm, frame in res.confusion.items()
+    ]
+    if res.consensus_confusion:
+        for llm, frame in res.consensus_confusion.items():
+            confusion.append(
+                {
+                    "title": f"{llm} vs consensus ({res.consensus_coder})",
+                    "rows": [str(r) for r in frame.index],
+                    "cols": [str(c) for c in frame.columns],
+                    "matrix": frame.to_numpy().tolist(),
+                }
+            )
+
+    report = {
+        "generated_by": f"reliability-lab {__version__} (Hugging Face static Space, Pyodide)",
+        "alignment": res.to_dict(),
+        "bootstrap": None if boot is None else boot.to_dict(),
+    }
+    markdown = [res.to_markdown()]
+    if boot is not None:
+        markdown.append(boot.to_markdown())
+
+    warned = list(res.warnings) + (list(boot.warnings) if boot is not None else [])
+    notes = list(res.notes) + (list(boot.notes) if boot is not None else [])
+    primary_alpha = alpha_llm_human if alpha_llm_human is not None else alpha_consensus
+
+    return {
+        "mode": "alignment",
+        "version": __version__,
+        "summary": {
+            "alpha": primary_alpha,
+            "alpha_llm_human": alpha_llm_human,
+            "alignment_gap": alignment_gap,
+            "alpha_human_human": alpha_human_human,
+            "alpha_consensus": alpha_consensus,
+            "human_panel_alpha": None
+            if res.human_alpha is None
+            else _finite(res.human_alpha.alpha),
+            "llm_panel_alpha": None if res.llm_alpha is None else _finite(res.llm_alpha.alpha),
+            "mean_shift": mean_shift,
+            "measurement": res.measurement,
+            "design": res.design,
+            "n_units": ratings.n_units,
+            "n_humans": len(res.human_coders),
+            "n_llms": len(res.llm_coders),
+            "has_consensus": res.consensus_coder is not None,
+            "consensus_coder": res.consensus_coder,
+            "primary_llm": first_llm,
+            "interval": interval,
+        },
+        "warnings": [{"category": w.category, "message": w.message} for w in warned],
+        "notes": notes,
+        "estimates": _frame(estimates),
+        "consensus_estimates": (
+            None if consensus_estimates is None else _frame(consensus_estimates)
+        ),
+        "per_unit": _frame(per_unit),
+        "coverage": _frame(coverage),
+        "influence": _frame(res.llm_human_pairs),
+        "human_pairs": _frame(res.human_pairs) if not res.human_pairs.empty else None,
+        "confusion": confusion,
+        "report_json": json.dumps(report, indent=2, allow_nan=False),
+        "report_md": "\n\n".join(markdown),
+    }
+
+
+def _run_alpha(
+    *,
+    ratings: RatingFrame,
+    design: str,
+    measurement: str,
+    values: list[Any],
+    declared: dict[str, Any],
+    scheme: str,
+    method: str,
+    on_undefined: str,
+    n_resamples: int,
+    seed: int,
+) -> dict[str, Any]:
+    coders = CoderSpec(by="model_id") if design == "inter_model" else CoderSpec(by="rater_id")
+    study = ReliabilityStudy(
+        ratings,
+        measurement=measurement,
+        values=values,
+        coders=coders,
+        design=design,
+        **declared,
+    )
+    result = study.alpha()
+    boot = (
+        None
+        if scheme == "none"
+        else result.bootstrap(
+            scheme=scheme,  # type: ignore[arg-type]
+            n_resamples=n_resamples,
+            method=method,  # type: ignore[arg-type]
+            on_undefined=on_undefined,  # type: ignore[arg-type]
+            random_state=seed,
+        )
+    )
+    jack = result.coder_jackknife() if result.coverage.n_coders >= 3 else None
 
     est = result["as_missing"]
     cov = result.coverage
-    estimates = result.to_frame()
-    if boot is not None:
-        intervals = boot.to_frame()[["estimate", "low", "high", "n_failed"]]
-        estimates = estimates.merge(intervals, on="estimate", how="left")
-    estimates = estimates.drop(columns=["n_imputed", "n_unanchored"], errors="ignore")
+    estimates = result.summary_frame(boot).drop(
+        columns=["n_imputed", "n_unanchored"], errors="ignore"
+    )
     per_unit = est.per_unit.sort_values("d_o_contribution", ascending=False).head(25)
     influence = (
         jack.influence[jack.influence["estimate"] == "as_missing"].drop(columns="estimate")
@@ -224,10 +600,12 @@ def _run(p: dict[str, Any]) -> dict[str, Any]:
     if boot is not None:
         i = boot["as_missing"]
         interval = {
-            "low": i.low,
-            "high": i.high,
+            "low": _finite(i.low),
+            "high": _finite(i.high),
             "scheme": boot.scheme,
             "method": boot.method,
+            "method_used": i.method_used,
+            "fallback_reason": i.fallback_reason,
             "n_resamples": boot.n_resamples,
             "confidence": boot.confidence,
         }
@@ -244,27 +622,25 @@ def _run(p: dict[str, Any]) -> dict[str, Any]:
     if jack is not None:
         markdown.append(jack.to_markdown())
     warned = list(result.warnings) + (list(boot.warnings) if boot is not None else [])
-
-    def finite(x: float) -> float | None:
-        return None if x != x else float(x)
+    notes = list(result.notes) + (list(boot.notes) if boot is not None else [])
 
     return {
+        "mode": "alpha",
         "version": __version__,
         "summary": {
-            "alpha": finite(est.alpha),
+            "alpha": _finite(est.alpha),
             "measurement": result.measurement,
+            "design": result.design,
             "n_units": cov.n_units,
             "n_coders": cov.n_coders,
             "n_ratings": cov.n_ratings,
             "coding_density": cov.coding_density,
-            "observed_agreement": finite(est.observed_agreement),
+            "observed_agreement": _finite(est.observed_agreement),
             "undefined_reason": est.undefined_reason,
-            "interval": None
-            if interval is None
-            else {**interval, "low": finite(interval["low"]), "high": finite(interval["high"])},
+            "interval": interval,
         },
         "warnings": [{"category": w.category, "message": w.message} for w in warned],
-        "notes": list(result.notes),
+        "notes": notes,
         "estimates": _frame(estimates),
         "per_unit": _frame(per_unit),
         "coverage": _frame(cov.per_coder.reset_index()),

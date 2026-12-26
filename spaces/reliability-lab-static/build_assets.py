@@ -44,6 +44,7 @@ def stamp(path: str, assets: list[str]) -> None:
 examples = {
     "krippendorff": (HERE / "examples" / "krippendorff_2011.csv").read_text(encoding="utf-8"),
     "sentiment": (HERE / "examples" / "sentiment_panel.csv").read_text(encoding="utf-8"),
+    "human_llm_audit": (HERE / "examples" / "human_llm_audit.csv").read_text(encoding="utf-8"),
 }
 write("examples.js", "The example tables, from examples/*.csv.", "EXAMPLE_DATA", examples)
 write(

@@ -3,16 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>reliability-lab · Krippendorff's alpha</title>
-  <meta name="description" content="Krippendorff's alpha for human and LLM ratings, computed in your browser with reliability-lab.">
+  <title>reliability-lab · Krippendorff's alpha &amp; human–LLM alignment</title>
+  <meta name="description" content="Krippendorff's alpha and human–LLM alignment, computed in your browser with reliability-lab.">
   <link rel="stylesheet" href="style.css?v=9ca1b1289a">
 </head>
 <body>
   <header class="top">
     <div class="wrap top-inner">
       <div>
-        <h1>reliability-lab <span class="muted">· Krippendorff's alpha</span></h1>
-        <p class="lede">How far do your coders agree? Human annotators, LLM judges, or both.
+        <h1>reliability-lab <span class="muted">· Krippendorff's alpha &amp; alignment</span></h1>
+        <p class="lede">How far do your coders agree? Human panels, inter-model panels, or human–LLM alignment.
           Python runs in this tab: <strong>your file never leaves your browser.</strong></p>
       </div>
       <div id="engine" class="pill" role="status" aria-live="polite"><span class="dot"></span><span id="engine-text">Starting…</span></div>
@@ -34,6 +34,7 @@
           <span class="muted small">Or try:</span>
           <button type="button" class="link" data-example="krippendorff">Krippendorff (2011)</button>
           <button type="button" class="link" data-example="sentiment">Sentiment panel</button>
+          <button type="button" class="link" data-example="human_llm_audit">Human + LLM audit</button>
         </div>
         <p id="file-name" class="small muted" hidden></p>
       </div>
@@ -45,17 +46,31 @@
           <label>Rater<select id="rater"></select></label>
           <label>Value<select id="value"></select></label>
           <label>Status <span class="muted">(optional)</span><select id="status"></select></label>
+          <label>Model <span class="muted">(optional)</span><select id="model_id"></select></label>
+          <label>Condition <span class="muted">(optional)</span><select id="condition_id"></select></label>
         </div>
       </fieldset>
 
       <fieldset class="step" id="settings" disabled>
         <h3><span class="step-num" aria-hidden="true">3</span> Study</h3>
+        <label>Study design
+          <select id="design">
+            <option value="human_panel">human_panel: human annotators</option>
+            <option value="inter_model">inter_model: agreement across LLM models</option>
+            <option value="human_llm_alignment">human_llm_alignment: LLM judges vs human reference</option>
+          </select>
+        </label>
+        <label id="consensus-wrap" hidden>Consensus rater <span class="muted">(optional)</span>
+          <input id="consensus" type="text" placeholder="e.g. consensus" autocomplete="off" spellcheck="false">
+          <span class="hint">Human rater_id holding adjudicated consensus labels, reported separately from the human pairwise baseline.</span>
+        </label>
         <label>Measurement level
           <select id="measurement">
             <option value="nominal">nominal: categories without order</option>
             <option value="ordinal">ordinal: ordered categories</option>
             <option value="interval">interval: equal steps</option>
             <option value="ratio">ratio: equal steps with a true zero</option>
+            <option value="bipolar">bipolar: bounded numeric scale with two poles</option>
           </select>
         </label>
         <label>Scale values
@@ -71,14 +86,22 @@
           </label>
           <datalist id="as-options"><option value="missing"></option></datalist>
         </div>
-        <label>Bootstrap interval
-          <select id="scheme">
-            <option value="units">units: these coders, new units</option>
-            <option value="two_way">two_way: new coders, new units</option>
-            <option value="kalpha">kalpha: Krippendorff's KALPHA</option>
-            <option value="none">none</option>
-          </select>
-        </label>
+        <div class="two">
+          <label>Bootstrap interval
+            <select id="scheme">
+              <option value="units">units: new units</option>
+              <option value="two_way">two_way: coders &amp; units</option>
+              <option value="kalpha">kalpha: KALPHA</option>
+              <option value="none">none</option>
+            </select>
+          </label>
+          <label>Bootstrap method
+            <select id="method">
+              <option value="percentile">percentile</option>
+              <option value="bca">bca (bias-corrected)</option>
+            </select>
+          </label>
+        </div>
         <div class="two">
           <label>Resamples<input id="resamples" type="number" min="100" max="5000" step="100" value="1000"></label>
           <label>Seed<input id="seed" type="number" step="1" value="7"></label>
@@ -95,15 +118,17 @@
       <div id="empty" class="empty">
         <p><strong>Upload a table or pick an example.</strong></p>
         <p class="muted">Each row is one rating attempt: a unit, a rater, a value, and optionally a
-          <code>status</code> of <code>observed</code>, <code>abstained</code>, <code>inapplicable</code>,
-          <code>parse_error</code> or <code>provider_error</code>.</p>
+          <code>status</code> (<code>observed</code>, <code>abstained</code>, <code>inapplicable</code>,
+          <code>parse_error</code>, <code>provider_error</code>), <code>model_id</code>, and
+          <code>condition_id</code>. Mixed human + LLM tables automatically select
+          <code>human_llm_alignment</code> so human and LLM ratings are never pooled.</p>
         <div id="preview" class="table-wrap"></div>
       </div>
 
       <div id="output" hidden>
         <div class="hero">
           <div>
-            <div class="alpha-label">Krippendorff's alpha <span class="muted" id="alpha-sub"></span></div>
+            <div class="alpha-label"><span id="alpha-title">Krippendorff's alpha</span> <span class="muted" id="alpha-sub"></span></div>
             <div class="alpha" id="alpha"></div>
             <div class="interval" id="interval"></div>
           </div>
@@ -112,31 +137,39 @@
         <div id="messages"></div>
 
         <div class="tabs" role="tablist">
-          <button role="tab" aria-selected="true" data-tab="estimates">Estimates</button>
-          <button role="tab" aria-selected="false" data-tab="units">Units to adjudicate</button>
-          <button role="tab" aria-selected="false" data-tab="coverage">Coverage</button>
-          <button role="tab" aria-selected="false" data-tab="influence">Coder influence</button>
-          <button role="tab" aria-selected="false" data-tab="coincidence">Coincidences</button>
+          <button role="tab" aria-selected="true" data-tab="estimates" id="tab-estimates">Estimates</button>
+          <button role="tab" aria-selected="false" data-tab="units" id="tab-units">Units to adjudicate</button>
+          <button role="tab" aria-selected="false" data-tab="coverage" id="tab-coverage">Coverage</button>
+          <button role="tab" aria-selected="false" data-tab="influence" id="tab-influence">Coder influence</button>
+          <button role="tab" aria-selected="false" data-tab="coincidence" id="tab-coincidence">Coincidences</button>
         </div>
         <div class="tab-panels">
           <div role="tabpanel" data-panel="estimates">
-            <p class="hint">One row per missing-data policy. <code>as_missing</code> treats failed attempts as missing, the classic treatment.</p>
+            <p class="hint" id="hint-estimates">One row per missing-data policy. <code>as_missing</code> treats failed attempts as missing, the classic treatment.</p>
             <div class="table-wrap" id="t-estimates"></div>
+            <div id="t-consensus-wrap" hidden>
+              <h4 id="t-consensus-title" style="margin: 16px 0 6px; font-size: 13px; font-weight: 600;">Consensus alignment</h4>
+              <div class="table-wrap" id="t-consensus"></div>
+            </div>
           </div>
           <div role="tabpanel" data-panel="units" hidden>
-            <p class="hint">Units ranked by their share of the observed disagreement (<code>d_o_contribution</code>). Adjudicate from the top.</p>
+            <p class="hint" id="hint-units">Units ranked by their share of the observed disagreement (<code>d_o_contribution</code>). Adjudicate from the top.</p>
             <div class="table-wrap" id="t-units"></div>
           </div>
           <div role="tabpanel" data-panel="coverage" hidden>
-            <p class="hint">Per coder: how many units they rated, and how their attempts ended.</p>
+            <p class="hint" id="hint-coverage">Per coder: how many units they rated, and how their attempts ended.</p>
             <div class="table-wrap" id="t-coverage"></div>
           </div>
           <div role="tabpanel" data-panel="influence" hidden>
-            <p class="hint">Leave-one-coder-out jackknife: alpha without each coder. A large positive influence means that coder agrees with the others most.</p>
+            <p class="hint" id="hint-influence">Leave-one-coder-out jackknife: alpha without each coder. A large positive influence means that coder agrees with the others most.</p>
             <div class="table-wrap" id="t-influence"></div>
+            <div id="t-human-pairs-wrap" hidden>
+              <h4 style="margin: 16px 0 6px; font-size: 13px; font-weight: 600;">Human pairwise baseline</h4>
+              <div class="table-wrap" id="t-human-pairs"></div>
+            </div>
           </div>
           <div role="tabpanel" data-panel="coincidence" hidden>
-            <p class="hint">Observed coincidences against those expected by chance. Alpha rises when the observed matrix is heavier on the diagonal than the expected one.</p>
+            <p class="hint" id="hint-coincidence">Observed coincidences against those expected by chance. Alpha rises when the observed matrix is heavier on the diagonal than the expected one.</p>
             <div class="matrices" id="t-coincidence"></div>
           </div>
         </div>
@@ -153,12 +186,12 @@
   <footer class="wrap foot small muted">
     Computed by <a href="https://pypi.org/project/reliability-lab/" target="_blank" rel="noopener">reliability-lab</a>
     <span id="lib-version"></span> on <a href="https://pyodide.org" target="_blank" rel="noopener">Pyodide</a>.
-    Repeatability and inter-model designs, trace sidecars and paired comparisons are in the Python library:
+    Repeatability, prompt/order robustness, trace sidecars, dev/test splits and paired configuration comparisons are in the Python library:
     <code>pip install reliability-lab</code> · <a href="https://github.com/Sathapana/reliability-lab" target="_blank" rel="noopener">Source</a>
   </footer>
 
-  <script src="analysis_source.js?v=5ef59ef030"></script>
-  <script src="examples.js?v=6f976fe011"></script>
-  <script src="app.js?v=bddc036354"></script>
+  <script src="analysis_source.js?v=65817521db"></script>
+  <script src="examples.js?v=4786cca5ba"></script>
+  <script src="app.js?v=87ff450513"></script>
 </body>
 </html>
