@@ -350,6 +350,14 @@ def _resolve_cli_measurement(
 
 def _parse_design(raw_design: str) -> Design | str:
     lower = raw_design.strip().lower()
+    if lower == "repeat_run":
+        warnings.warn(
+            "design = 'repeat_run' is deprecated and will be removed in a future release; "
+            "use design = 'repeatability' instead",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return Design.REPEATABILITY
     for member in Design:
         if lower == member.value or lower == member.name.lower():
             return member

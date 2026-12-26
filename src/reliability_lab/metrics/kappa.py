@@ -23,6 +23,7 @@ import importlib.util
 import json
 import math
 import os
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,8 +44,9 @@ from reliability_lab._io import (
 )
 from reliability_lab._sample import StudySample
 from reliability_lab.alpha import Distance
-from reliability_lab.exceptions import BootstrapWarning, DesignError
+from reliability_lab.exceptions import BootstrapWarning, DesignError, ReliabilityWarning
 from reliability_lab.inference import (
+    BATCH_FLOATS,
     METHODS,
     ON_UNDEFINED,
     UNITS_NOTE,
@@ -57,6 +59,7 @@ from reliability_lab.inference import (
     percentile_interval,
     with_fallback,
 )
+from reliability_lab.metrics.gwet import _cluster_pair_matrix
 from reliability_lab.report import (
     BootstrapResult,
     Coverage,
@@ -414,12 +417,24 @@ def compute_kappa(
 
     var_k = float(np.sum((kappa_ivec_x - kappa_val) ** 2) / (n * (n - 1.0)))
     se = math.sqrt(max(0.0, var_k))
-    se_eff = 1e-15 if se == 0.0 else se
-    z = float(kappa_val / se_eff)
-    p_value = float(2.0 * (1.0 - stats.t.cdf(abs(z), df=n - 1)))
-    lcb, ucb = stats.t.interval(confidence, df=n - 1, loc=kappa_val, scale=se_eff)
-    low = float(lcb)
-    high = float(min(1.0, float(ucb)))
+    if se == 0.0:
+        z = np.nan
+        p_value = np.nan
+        low = np.nan
+        high = np.nan
+        warnings.warn(
+            f"{coeff_name} linearized standard error is zero (boundary degeneracy); "
+            "analytical z, p-value, and confidence interval are set to NaN. Use .bootstrap() "
+            "for uncertainty intervals.",
+            ReliabilityWarning,
+            stacklevel=2,
+        )
+    else:
+        z = float(kappa_val / se)
+        p_value = float(2.0 * stats.t.sf(abs(z), df=n - 1))
+        lcb, ucb = stats.t.interval(confidence, df=n - 1, loc=kappa_val, scale=se)
+        low = float(lcb)
+        high = float(min(1.0, float(ucb)))
 
     return KappaComputation(
         variant=variant,
@@ -443,6 +458,287 @@ def compute_kappa(
     )
 
 
+def _kappa_cluster_stats(
+    agree_all: FloatArray,
+    ri_all: FloatArray,
+    cluster_of_unit: IntArray,
+    n_clusters: int,
+    w_mat: FloatArray,
+    variant: KappaVariant,
+    dynamic_ordinal: bool,
+) -> tuple[
+    FloatArray,
+    FloatArray,
+    FloatArray | None,
+    FloatArray | None,
+    FloatArray | None,
+    FloatArray | None,
+]:
+    """Aggregate per-unit kappa sufficient statistics to cluster level."""
+    n_units = len(ri_all)
+    ind = sparse.csr_array(
+        (np.ones(n_units, dtype=float), (cluster_of_unit, np.arange(n_units))),
+        shape=(n_clusters, n_units),
+    )
+    active = (ri_all >= 1).astype(float)
+    pairable = (ri_all >= 2).astype(float)
+    c_active = np.asarray(ind @ active, dtype=float)
+    c_pairable = np.asarray(ind @ pairable, dtype=float)
+
+    c_prop: FloatArray | None = None
+    if variant == "fleiss":
+        prop_unit = np.zeros_like(agree_all)
+        mask1 = ri_all >= 1
+        prop_unit[mask1] = agree_all[mask1] / ri_all[mask1, None]
+        c_prop = np.asarray(ind @ prop_unit, dtype=float)
+
+    if not dynamic_ordinal:
+        agree_w = agree_all @ w_mat.T
+        sum_q = (agree_all * (agree_w - 1.0)).sum(axis=1)
+        mask2 = ri_all >= 2
+        denom_u = np.where(mask2, ri_all * (ri_all - 1.0), 1.0)
+        pa_unit = np.where(mask2, sum_q / denom_u, 0.0)
+        c_pa = np.asarray(ind @ pa_unit, dtype=float)
+        return c_active, c_pairable, c_prop, c_pa, None, None
+
+    pairable_agree = np.where(pairable[:, None] > 0.0, agree_all, 0.0)
+    c_marg = np.asarray(ind @ pairable_agree, dtype=float)
+    c_pair = _cluster_pair_matrix(agree_all, ri_all, cluster_of_unit, n_clusters)
+    return c_active, c_pairable, c_prop, None, c_marg, c_pair
+
+
+def _kappa_static_from_stats(
+    n_active: FloatArray,
+    n2more: FloatArray,
+    sum_pa: FloatArray,
+    sum_prop: FloatArray | None,
+    classif_flat: FloatArray | None,
+    n_coders: int,
+    q: int,
+    w_mat: FloatArray,
+    variant: KappaVariant,
+) -> FloatArray:
+    """Evaluate static-weight Fleiss/Conger/Cohen kappa from replicate sufficient statistics."""
+    m_count = len(n2more)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        pa = np.where(n2more > 0.0, sum_pa / n2more, np.nan)
+        if variant == "fleiss":
+            assert sum_prop is not None
+            pi_mat = np.where(n_active[:, None] > 0.0, sum_prop / n_active[:, None], np.nan)
+            pe = np.einsum("bk,kl,bl->b", pi_mat, w_mat, pi_mat)
+            denom = 1.0 - pe
+            out = np.where((n2more > 0.0) & (np.abs(denom) > 1e-15), (pa - pe) / denom, np.nan)
+            return np.asarray(out, dtype=float)
+
+        assert classif_flat is not None
+        if n_coders < 2:
+            return np.full(m_count, np.nan, dtype=float)
+        classif_b = classif_flat.reshape(m_count, n_coders, q)
+        ng_b = classif_b.sum(axis=2, keepdims=True)
+        valid_b = (n2more > 0.0) & np.all(ng_b[:, :, 0] > 0.0, axis=1)
+        pgk_b = np.where(ng_b > 0.0, classif_b / ng_b, 0.0)
+        sum_p = pgk_b.sum(axis=1)
+        total_quad = np.einsum("bk,kl,bl->b", sum_p, w_mat, sum_p)
+        self_quad = np.einsum("brk,kl,brl->b", pgk_b, w_mat, pgk_b)
+        pe = (total_quad - self_quad) / (n_coders * (n_coders - 1.0))
+        denom = 1.0 - pe
+        out = np.where(valid_b & (np.abs(denom) > 1e-15), (pa - pe) / denom, np.nan)
+        return np.asarray(out, dtype=float)
+
+
+def _kappa_dynamic_from_stats(
+    n_active: FloatArray,
+    n2more: FloatArray,
+    sum_prop: FloatArray | None,
+    classif_flat: FloatArray | None,
+    marg_b: FloatArray,
+    pair_b: FloatArray,
+    n_coders: int,
+    q: int,
+    variant: KappaVariant,
+    distance: Distance,
+    values: Sequence[Any],
+) -> FloatArray:
+    """Evaluate marginal-dependent kappa from replicate sufficient statistics."""
+    m_count = len(n2more)
+    out = np.full(m_count, np.nan, dtype=float)
+    classif_all = (
+        classif_flat.reshape(m_count, n_coders, q)
+        if (variant != "fleiss" and classif_flat is not None and n_coders >= 2)
+        else None
+    )
+    for b in range(m_count):
+        if n2more[b] <= 0.0 or n_active[b] <= 0.0:
+            continue
+        d2 = distance.matrix(values, marg_b[b])
+        max_d2 = float(np.max(d2)) if d2.size else 0.0
+        wb_mat = np.eye(q, dtype=float) if max_d2 == 0.0 else 1.0 - d2 / max_d2
+        pa_val = float(pair_b[b] @ wb_mat.ravel()) / float(n2more[b])
+        if variant == "fleiss":
+            assert sum_prop is not None
+            pi_b = sum_prop[b] / float(n_active[b])
+            pe_val = float(pi_b @ wb_mat @ pi_b)
+        else:
+            if classif_all is None:
+                continue
+            cb = classif_all[b]
+            ng = cb.sum(axis=1, keepdims=True)
+            if np.any(ng == 0.0):
+                continue
+            pgk = cb / ng
+            sp = pgk.sum(axis=0)
+            pe_val = float(
+                (sp @ wb_mat @ sp - np.sum((pgk @ wb_mat) * pgk)) / (n_coders * (n_coders - 1.0))
+            )
+        if abs(1.0 - pe_val) > 1e-15:
+            out[b] = (pa_val - pe_val) / (1.0 - pe_val)
+    return out
+
+
+def _replicate_kappa_from_clusters(
+    c_active: FloatArray,
+    c_pairable: FloatArray,
+    c_prop: FloatArray | None,
+    c_pa: FloatArray | None,
+    c_marg: FloatArray | None,
+    c_pair: FloatArray | None,
+    c_classif: FloatArray | None,
+    n_coders: int,
+    q: int,
+    weights: npt.ArrayLike,
+    w_mat: FloatArray,
+    variant: KappaVariant,
+    distance: Distance | None,
+    values: Sequence[Any],
+    dynamic_ordinal: bool,
+) -> FloatArray:
+    """Chunked bootstrap evaluation of kappa from cluster sufficient statistics."""
+    w_clusters = np.atleast_2d(np.asarray(weights))
+    b_count, n_clusters = w_clusters.shape
+    if q < 2 or (variant != "fleiss" and n_coders < 2):
+        return np.full(b_count, np.nan, dtype=float)
+    out = np.empty(b_count, dtype=float)
+    width = max(
+        n_clusters,
+        q * q if dynamic_ordinal else q,
+        n_coders * q if variant != "fleiss" else 1,
+        1,
+    )
+    batch = max(1, BATCH_FLOATS // width)
+
+    if not dynamic_ordinal:
+        assert c_pa is not None
+        for start in range(0, b_count, batch):
+            wb = np.asarray(w_clusters[start : start + batch], dtype=float)
+            out[start : start + len(wb)] = _kappa_static_from_stats(
+                wb @ c_active,
+                wb @ c_pairable,
+                wb @ c_pa,
+                None if c_prop is None else wb @ c_prop,
+                None if c_classif is None else wb @ c_classif,
+                n_coders,
+                q,
+                w_mat,
+                variant,
+            )
+        return out
+
+    assert distance is not None and c_marg is not None and c_pair is not None
+    for start in range(0, b_count, batch):
+        wb = np.asarray(w_clusters[start : start + batch], dtype=float)
+        out[start : start + len(wb)] = _kappa_dynamic_from_stats(
+            wb @ c_active,
+            wb @ c_pairable,
+            None if c_prop is None else wb @ c_prop,
+            None if c_classif is None else wb @ c_classif,
+            wb @ c_marg,
+            wb @ c_pair,
+            n_coders,
+            q,
+            variant,
+            distance,
+            values,
+        )
+    return out
+
+
+def _jackknife_kappa_from_clusters(
+    c_active: FloatArray,
+    c_pairable: FloatArray,
+    c_prop: FloatArray | None,
+    c_pa: FloatArray | None,
+    c_marg: FloatArray | None,
+    c_pair: FloatArray | None,
+    c_classif: FloatArray | None,
+    n_coders: int,
+    q: int,
+    w_mat: FloatArray,
+    variant: KappaVariant,
+    distance: Distance | None,
+    values: Sequence[Any],
+    dynamic_ordinal: bool,
+) -> FloatArray:
+    """Closed-form O(N_clusters) leave-one-cluster-out jackknife for kappa."""
+    n_clusters = len(c_active)
+    if q < 2 or (variant != "fleiss" and n_coders < 2):
+        return np.full(n_clusters, np.nan, dtype=float)
+    tot_active = float(c_active.sum())
+    tot_pairable = float(c_pairable.sum())
+    tot_prop = None if c_prop is None else c_prop.sum(axis=0)
+    tot_classif = None if c_classif is None else c_classif.sum(axis=0)
+    out = np.empty(n_clusters, dtype=float)
+    width = max(
+        q * q if dynamic_ordinal else q,
+        n_coders * q if variant != "fleiss" else 1,
+        1,
+    )
+    batch = max(1, BATCH_FLOATS // width)
+
+    if not dynamic_ordinal:
+        assert c_pa is not None
+        tot_pa = float(c_pa.sum())
+        for start in range(0, n_clusters, batch):
+            end = min(start + batch, n_clusters)
+            out[start:end] = _kappa_static_from_stats(
+                tot_active - c_active[start:end],
+                tot_pairable - c_pairable[start:end],
+                tot_pa - c_pa[start:end],
+                None
+                if (tot_prop is None or c_prop is None)
+                else tot_prop[None, :] - c_prop[start:end],
+                None
+                if (tot_classif is None or c_classif is None)
+                else tot_classif[None, :] - c_classif[start:end],
+                n_coders,
+                q,
+                w_mat,
+                variant,
+            )
+        return out
+
+    assert distance is not None and c_marg is not None and c_pair is not None
+    tot_marg = c_marg.sum(axis=0)
+    tot_pair = c_pair.sum(axis=0)
+    for start in range(0, n_clusters, batch):
+        end = min(start + batch, n_clusters)
+        out[start:end] = _kappa_dynamic_from_stats(
+            tot_active - c_active[start:end],
+            tot_pairable - c_pairable[start:end],
+            None if (tot_prop is None or c_prop is None) else tot_prop[None, :] - c_prop[start:end],
+            None
+            if (tot_classif is None or c_classif is None)
+            else tot_classif[None, :] - c_classif[start:end],
+            tot_marg[None, :] - c_marg[start:end],
+            tot_pair[None, :] - c_pair[start:end],
+            n_coders,
+            q,
+            variant,
+            distance,
+            values,
+        )
+    return out
+
+
 def _replicate_kappa(
     agree_all: FloatArray,
     ri_all: FloatArray,
@@ -455,104 +751,45 @@ def _replicate_kappa(
     values: Sequence[Any],
     dynamic_ordinal: bool,
 ) -> FloatArray:
-    """Vectorized Fleiss or Conger/Cohen kappa across bootstrap cluster weight vectors."""
-    w_clusters = np.atleast_2d(np.asarray(weights, dtype=float))
-    unit_w = w_clusters[:, cluster_of_unit]  # (B, U)
-    b_count, u_count = unit_w.shape
-    q = agree_all.shape[1]
+    """Vectorized chunked Fleiss or Conger/Cohen kappa across cluster weight vectors."""
+    w_clusters = np.atleast_2d(np.asarray(weights))
+    b_count, n_clusters = w_clusters.shape
+    u_count, q = agree_all.shape
     if q < 2:
-        return np.full(b_count, np.nan)
+        return np.full(b_count, np.nan, dtype=float)
 
-    active = (ri_all >= 1).astype(float)
-    pairable = (ri_all >= 2).astype(float)
-    n_active = unit_w @ active  # (B,)
-    n2more = unit_w @ pairable  # (B,)
-
-    prop_unit = np.zeros_like(agree_all)
-    mask1 = ri_all >= 1
-    prop_unit[mask1] = agree_all[mask1] / ri_all[mask1, None]
-
-    mask2 = ri_all >= 2
-    denom_u = np.where(mask2, ri_all * (ri_all - 1.0), 1.0)
-
-    if not dynamic_ordinal:
-        agree_w = agree_all @ w_mat.T
-        sum_q = (agree_all * (agree_w - 1.0)).sum(axis=1)
-        pa_unit = np.where(mask2, sum_q / denom_u, 0.0)
-        sum_pa = unit_w @ pa_unit
-        with np.errstate(divide="ignore", invalid="ignore"):
-            pa = np.where(n2more > 0, sum_pa / n2more, np.nan)
-
-        if variant == "fleiss":
-            sum_prop = unit_w @ prop_unit  # (B, q)
-            with np.errstate(divide="ignore", invalid="ignore"):
-                pi_mat = np.where(n_active[:, None] > 0, sum_prop / n_active[:, None], np.nan)
-                pe = np.einsum("bk,kl,bl->b", pi_mat, w_mat, pi_mat)
-                denom = 1.0 - pe
-                out = np.where((n2more > 0) & (np.abs(denom) > 1e-15), (pa - pe) / denom, np.nan)
-            return np.asarray(out, dtype=float)
-
-        assert coder_unit_cat is not None  # shape (r, U, q)
-        r = coder_unit_cat.shape[0]
-        if r < 2:
-            return np.full(b_count, np.nan)
-        # classif_b: (B, r, q) = einsum("bu,ruk->brk", unit_w, coder_unit_cat)
-        c_flat = coder_unit_cat.transpose(1, 0, 2).reshape(u_count, r * q)
-        classif_b = (unit_w @ c_flat).reshape(b_count, r, q)
-        ng_b = classif_b.sum(axis=2, keepdims=True)  # (B, r, 1)
-        valid_b = (n2more > 0) & np.all(ng_b[:, :, 0] > 0, axis=1)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            pgk_b = np.where(ng_b > 0, classif_b / ng_b, 0.0)  # (B, r, q)
-            sum_p = pgk_b.sum(axis=1)  # (B, q)
-            total_quad = np.einsum("bk,kl,bl->b", sum_p, w_mat, sum_p)
-            self_quad = np.einsum("brk,kl,brl->b", pgk_b, w_mat, pgk_b)
-            pe = (total_quad - self_quad) / (r * (r - 1.0))
-            denom = 1.0 - pe
-            out = np.where(valid_b & (np.abs(denom) > 1e-15), (pa - pe) / denom, np.nan)
-        return np.asarray(out, dtype=float)
-
-    # Dynamic ordinal distance (weights=None with study ordinal distance)
-    assert distance is not None
-    pairable_agree = np.where(pairable[:, None] > 0, agree_all, 0.0)
-    marginals_b = unit_w @ pairable_agree  # (B, q)
-    out = np.full(b_count, np.nan, dtype=float)
-    sum_prop = unit_w @ prop_unit
-
+    c_active, c_pairable, c_prop, c_pa, c_marg, c_pair = _kappa_cluster_stats(
+        agree_all, ri_all, cluster_of_unit, n_clusters, w_mat, variant, dynamic_ordinal
+    )
+    n_coders = 0
+    c_classif: FloatArray | None = None
     if variant != "fleiss":
         assert coder_unit_cat is not None
-        r = coder_unit_cat.shape[0]
-        c_flat = coder_unit_cat.transpose(1, 0, 2).reshape(u_count, r * q)
-        classif_all = (unit_w @ c_flat).reshape(b_count, r, q)
-    else:
-        r = 0
-        classif_all = np.empty((0, 0, 0))
+        n_coders = coder_unit_cat.shape[0]
+        ind = sparse.csr_array(
+            (np.ones(u_count, dtype=float), (cluster_of_unit, np.arange(u_count))),
+            shape=(n_clusters, u_count),
+        )
+        c_flat = coder_unit_cat.transpose(1, 0, 2).reshape(u_count, n_coders * q)
+        c_classif = np.asarray(ind @ c_flat, dtype=float)
 
-    for b in range(b_count):
-        if n2more[b] <= 0 or n_active[b] <= 0:
-            continue
-        d2 = distance.matrix(values, marginals_b[b])
-        max_d2 = float(np.max(d2)) if d2.size else 0.0
-        wb_mat = np.eye(q, dtype=float) if max_d2 == 0.0 else 1.0 - d2 / max_d2
-        agree_w = agree_all @ wb_mat.T
-        sum_q = (agree_all * (agree_w - 1.0)).sum(axis=1)
-        pa_u = np.where(mask2, sum_q / denom_u, 0.0)
-        pa_val = float((unit_w[b] @ pa_u) / n2more[b])
-        if variant == "fleiss":
-            pi_b = sum_prop[b] / n_active[b]
-            pe_val = float(pi_b @ wb_mat @ pi_b)
-        else:
-            if r < 2:
-                continue
-            cb = classif_all[b]  # (r, q)
-            ng = cb.sum(axis=1, keepdims=True)
-            if np.any(ng == 0):
-                continue
-            pgk = cb / ng
-            sp = pgk.sum(axis=0)
-            pe_val = float((sp @ wb_mat @ sp - np.sum((pgk @ wb_mat) * pgk)) / (r * (r - 1.0)))
-        if abs(1.0 - pe_val) > 1e-15:
-            out[b] = (pa_val - pe_val) / (1.0 - pe_val)
-    return out
+    return _replicate_kappa_from_clusters(
+        c_active,
+        c_pairable,
+        c_prop,
+        c_pa,
+        c_marg,
+        c_pair,
+        c_classif,
+        n_coders,
+        q,
+        w_clusters,
+        w_mat,
+        variant,
+        distance,
+        values,
+        dynamic_ordinal,
+    )
 
 
 @dataclass(frozen=True, eq=False)
@@ -632,8 +869,8 @@ class KappaResult:
     values: tuple[Any, ...]
     coders: tuple[str, ...]
     missing_policies: tuple[str, ...]
-    abstain_as: str
-    inapplicable_as: str
+    abstain_as: Any
+    inapplicable_as: Any
     estimates: Mapping[str, KappaEstimate]
     coverage: Coverage
     warnings: tuple[RecordedWarning, ...]
@@ -719,59 +956,90 @@ class KappaResult:
                 shape=(n_total_units, q),
             ).toarray()
             ri_all = agree_all.sum(axis=1)
-            coder_unit_cat: FloatArray | None = None
+            c_classif: FloatArray | None = None
             if self.variant != "fleiss":
-                coder_unit_cat = np.zeros((r, n_total_units, q), dtype=float)
-                np.add.at(coder_unit_cat, (inp.coder_idx, inp.unit_idx, inp.value_idx), 1.0)
+                c_classif = np.zeros((n_clusters, r * q), dtype=float)
+                if len(inp.value_idx) > 0:
+                    c_idx = plan.cluster_of_unit[inp.unit_idx]
+                    col_idx = inp.coder_idx * q + inp.value_idx
+                    np.add.at(c_classif, (c_idx, col_idx), 1.0)
             w_mat = est.weights_matrix.to_numpy(dtype=float)
             dyn_ord = self._weights_spec is None and sample.distance.depends_on_marginals
 
-            distribution = _replicate_kappa(
-                agree_all=agree_all,
-                ri_all=ri_all,
-                coder_unit_cat=coder_unit_cat,
-                cluster_of_unit=plan.cluster_of_unit,
-                weights=weights,
-                w_mat=w_mat,
-                variant=self.variant,
-                distance=sample.distance,
-                values=inp.values,
-                dynamic_ordinal=dyn_ord,
+            c_active, c_pairable, c_prop, c_pa, c_marg, c_pair = _kappa_cluster_stats(
+                agree_all, ri_all, plan.cluster_of_unit, n_clusters, w_mat, self.variant, dyn_ord
+            )
+            distribution = _replicate_kappa_from_clusters(
+                c_active,
+                c_pairable,
+                c_prop,
+                c_pa,
+                c_marg,
+                c_pair,
+                c_classif,
+                r,
+                q,
+                weights,
+                w_mat,
+                self.variant,
+                sample.distance,
+                inp.values,
+                dyn_ord,
             )
             if method == "percentile":
                 intervals[name] = percentile_interval(
                     name, est.kappa, distribution, confidence, alpha_min
                 )
             else:
-                ones_w = np.ones((1, n_clusters), dtype=float)
-                theta_hat = float(
-                    _replicate_kappa(
-                        agree_all=agree_all,
-                        ri_all=ri_all,
-                        coder_unit_cat=coder_unit_cat,
-                        cluster_of_unit=plan.cluster_of_unit,
-                        weights=ones_w,
-                        w_mat=w_mat,
-                        variant=self.variant,
-                        distance=sample.distance,
-                        values=inp.values,
-                        dynamic_ordinal=dyn_ord,
-                    )[0]
-                )
-                jack_weights = np.ones((n_clusters, n_clusters), dtype=float) - np.eye(
-                    n_clusters, dtype=float
-                )
-                jackknife = _replicate_kappa(
-                    agree_all=agree_all,
-                    ri_all=ri_all,
-                    coder_unit_cat=coder_unit_cat,
-                    cluster_of_unit=plan.cluster_of_unit,
-                    weights=jack_weights,
-                    w_mat=w_mat,
-                    variant=self.variant,
-                    distance=sample.distance,
-                    values=inp.values,
-                    dynamic_ordinal=dyn_ord,
+                if q < 2 or (self.variant != "fleiss" and r < 2):
+                    theta_hat = np.nan
+                elif not dyn_ord:
+                    assert c_pa is not None
+                    theta_hat = float(
+                        _kappa_static_from_stats(
+                            np.array([float(c_active.sum())]),
+                            np.array([float(c_pairable.sum())]),
+                            np.array([float(c_pa.sum())]),
+                            None if c_prop is None else c_prop.sum(axis=0, keepdims=True),
+                            None if c_classif is None else c_classif.sum(axis=0, keepdims=True),
+                            r,
+                            q,
+                            w_mat,
+                            self.variant,
+                        )[0]
+                    )
+                else:
+                    assert c_marg is not None and c_pair is not None
+                    theta_hat = float(
+                        _kappa_dynamic_from_stats(
+                            np.array([float(c_active.sum())]),
+                            np.array([float(c_pairable.sum())]),
+                            None if c_prop is None else c_prop.sum(axis=0, keepdims=True),
+                            None if c_classif is None else c_classif.sum(axis=0, keepdims=True),
+                            c_marg.sum(axis=0, keepdims=True),
+                            c_pair.sum(axis=0, keepdims=True),
+                            r,
+                            q,
+                            self.variant,
+                            sample.distance,
+                            inp.values,
+                        )[0]
+                    )
+                jackknife = _jackknife_kappa_from_clusters(
+                    c_active,
+                    c_pairable,
+                    c_prop,
+                    c_pa,
+                    c_marg,
+                    c_pair,
+                    c_classif,
+                    r,
+                    q,
+                    w_mat,
+                    self.variant,
+                    sample.distance,
+                    inp.values,
+                    dyn_ord,
                 )
                 interval = bca_interval(
                     name, est.kappa, distribution, theta_hat, jackknife, confidence, alpha_min
@@ -864,7 +1132,7 @@ class KappaResult:
                 "variant": self.variant,
                 "design": self.design,
                 "weights": self.weights_name,
-                "coders": len(self.coders),
+                "coders": self.coverage.n_coders,
                 "units": self.coverage.n_units,
             },
             self.to_frame(),

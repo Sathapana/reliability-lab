@@ -20,6 +20,7 @@ import importlib.util
 import json
 import math
 import os
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,8 +40,9 @@ from reliability_lab._io import (
     _seed,
 )
 from reliability_lab._sample import StudySample
-from reliability_lab.exceptions import BootstrapWarning, DesignError
+from reliability_lab.exceptions import BootstrapWarning, DesignError, ReliabilityWarning
 from reliability_lab.inference import (
+    BATCH_FLOATS,
     METHODS,
     ON_UNDEFINED,
     UNITS_NOTE,
@@ -135,10 +137,20 @@ class VarianceComponents:
     df_coder: float
     df_residual: float
     k_effective: float
-    n_Effective: float
+    n_effective: float
     e_rho2: float
     phi: float
     balanced: bool
+
+    @property
+    def n_Effective(self) -> float:
+        """Deprecated alias for :attr:`n_effective`."""
+        warnings.warn(
+            "VarianceComponents.n_Effective is deprecated; use n_effective instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.n_effective
 
     def to_dict(self) -> dict[str, Any]:
         return _jsonable(  # type: ignore[no-any-return]
@@ -156,11 +168,20 @@ class VarianceComponents:
                 "df_coder": self.df_coder,
                 "df_residual": self.df_residual,
                 "k_effective": self.k_effective,
+                "n_effective": self.n_effective,
                 "e_rho2": self.e_rho2,
                 "phi": self.phi,
                 "balanced": self.balanced,
             }
         )
+
+
+def _center_values(y: FloatArray) -> FloatArray:
+    """Two-step location shift to preserve float64 precision under large offsets."""
+    if y.size == 0:
+        return y
+    shifted = y - float(np.median(y))
+    return np.asarray(shifted - float(np.mean(shifted)), dtype=float)
 
 
 def compute_variance_components(
@@ -187,22 +208,12 @@ def compute_variance_components(
         (np.ones(n_ratings_in, dtype=float), (unit_codes, coder_codes)),
         shape=(n_total_units, n_coders),
     ).toarray()
-    y_all = sparse.csr_array(
-        (y_values, (unit_codes, coder_codes)),
-        shape=(n_total_units, n_coders),
-    ).toarray()
-    y2_all = sparse.csr_array(
-        (y_values * y_values, (unit_codes, coder_codes)),
-        shape=(n_total_units, n_coders),
-    ).toarray()
 
     ri_all = z_all.sum(axis=1)
     n_active_units = int((ri_all >= 1).sum())
     keep_u = ri_all == n_coders if complete_case else ri_all >= 2
 
     z_mat = z_all[keep_u]
-    y_mat = y_all[keep_u]
-    y2_mat = y2_all[keep_u]
     ri_vec = ri_all[keep_u]
     n_pairable = len(ri_vec)
     n_ratings = int(ri_vec.sum())
@@ -219,8 +230,6 @@ def compute_variance_components(
     nj_full = z_mat.sum(axis=0)
     active_c = nj_full >= 1
     z_mat = z_mat[:, active_c]
-    y_mat = y_mat[:, active_c]
-    y2_mat = y2_mat[:, active_c]
     nj_vec = nj_full[active_c]
     k = len(nj_vec)
     n = n_pairable
@@ -228,6 +237,24 @@ def compute_variance_components(
 
     if k < 2:
         return None, n_active_units, n_pairable, n_ratings, "fewer than two active coders"
+
+    # Center kept ratings before squaring so large location offsets preserve float64 precision.
+    keep_r = keep_u[unit_codes]
+    u_remap = np.full(n_total_units, -1, dtype=np.intp)
+    u_remap[keep_u] = np.arange(n, dtype=np.intp)
+    c_remap = np.full(n_coders, -1, dtype=np.intp)
+    c_remap[active_c] = np.arange(k, dtype=np.intp)
+    kept_u_idx = u_remap[unit_codes[keep_r]]
+    kept_c_idx = c_remap[coder_codes[keep_r]]
+    y_centered = _center_values(np.asarray(y_values[keep_r], dtype=float))
+    y_mat = sparse.csr_array(
+        (y_centered, (kept_u_idx, kept_c_idx)),
+        shape=(n, k),
+    ).toarray()
+    y2_mat = sparse.csr_array(
+        (y_centered * y_centered, (kept_u_idx, kept_c_idx)),
+        shape=(n, k),
+    ).toarray()
 
     is_balanced = bool(np.all(ri_vec == k) and np.all(nj_vec == n))
 
@@ -342,7 +369,7 @@ def compute_variance_components(
             df_coder=float(df_c),
             df_residual=float(df_e),
             k_effective=float(k0),
-            n_Effective=float(n0),
+            n_effective=float(n0),
             e_rho2=float(e_rho2),
             phi=float(phi),
             balanced=is_balanced,
@@ -446,7 +473,7 @@ def compute_icc(
     df_c = vc.df_coder
     df_e = vc.df_residual
     k0 = vc.k_effective
-    n0 = vc.n_Effective
+    n0 = vc.n_effective
 
     if ms_u == 0.0 and ms_e == 0.0:
         return ICCComputation(
@@ -471,8 +498,7 @@ def compute_icc(
         )
 
     alpha_tail = 0.5 * (1.0 - confidence)
-    f_val = float(ms_u / ms_e) if ms_e > 0 else np.inf
-    p_val = float(1.0 - stats.f.cdf(f_val, df_u, df_e)) if math.isfinite(f_val) else 0.0
+    unbalanced_zero_mse = (not vc.balanced) and ms_e == 0.0
 
     if model == "one_way" or agreement == "consistency":
         # ICC(1,1), ICC(1,k), ICC(3,1), ICC(3,k)
@@ -483,21 +509,44 @@ def compute_icc(
             icc_val = (ms_u - ms_e) / ms_u if ms_u != 0 else np.nan
 
         df1_out, df2_out = df_u, df_e
-        if math.isfinite(f_val) and f_val > 0:
-            f_crit_low = float(stats.f.ppf(1.0 - alpha_tail, df_u, df_e))
-            f_crit_high = float(stats.f.ppf(1.0 - alpha_tail, df_e, df_u))
-            f_l = f_val / f_crit_low
-            f_u = f_val * f_crit_high
-            if unit == "single":
-                low = (f_l - 1.0) / (f_l + (k0 - 1.0))
-                high = (f_u - 1.0) / (f_u + (k0 - 1.0))
-            else:
-                low = 1.0 - 1.0 / f_l
-                high = 1.0 - 1.0 / f_u
-        elif math.isinf(f_val):
-            low, high = 1.0, 1.0
+        if unbalanced_zero_mse:
+            f_val = np.nan
+            p_val = np.nan
+            low, high = np.nan, np.nan
+            warnings.warn(
+                "Unbalanced ICC residual variance is zero (Henderson's Method 1 estimate "
+                "clamped at 0 or zero within-unit variance); analytical F-test, p-value, and "
+                "confidence interval are set to NaN. Use .bootstrap() for valid uncertainty "
+                "intervals.",
+                ReliabilityWarning,
+                stacklevel=2,
+            )
         else:
-            low, high = -1.0, 1.0
+            f_val = float(ms_u / ms_e) if ms_e > 0 else np.inf
+            p_val = float(stats.f.sf(f_val, df_u, df_e)) if math.isfinite(f_val) else 0.0
+            if math.isfinite(f_val) and f_val > 0:
+                f_crit_low = float(stats.f.ppf(1.0 - alpha_tail, df_u, df_e))
+                f_crit_high = float(stats.f.ppf(1.0 - alpha_tail, df_e, df_u))
+                f_l = f_val / f_crit_low
+                f_u = f_val * f_crit_high
+                if unit == "single":
+                    low = (f_l - 1.0) / (f_l + (k0 - 1.0))
+                    high = (f_u - 1.0) / (f_u + (k0 - 1.0))
+                else:
+                    low = 1.0 - 1.0 / f_l
+                    high = 1.0 - 1.0 / f_u
+                if not vc.balanced and model != "one_way":
+                    warnings.warn(
+                        "Unbalanced two-way ICC uses balanced McGraw & Wong F/Satterthwaite "
+                        "analytical CI approximations with Henderson's Method 1 variance "
+                        "components; use .bootstrap() for design-consistent intervals.",
+                        ReliabilityWarning,
+                        stacklevel=2,
+                    )
+            elif math.isinf(f_val):
+                low, high = 1.0, 1.0
+            else:
+                low, high = -1.0, 1.0
     else:
         # Two-way agreement: ICC(2,1) and ICC(2,k)
         denom_single = ms_u + (k0 - 1.0) * ms_e + (k0 / n0) * (ms_c - ms_e)
@@ -508,32 +557,62 @@ def compute_icc(
             denom_avg = ms_u + (ms_c - ms_e) / n0
             icc_val = (ms_u - ms_e) / denom_avg if denom_avg != 0 else np.nan
 
-        if math.isfinite(icc_single) and ms_e > 0 and abs(1.0 - icc_single) > 1e-12:
-            f_j = ms_c / ms_e
-            a_coef = (k0 * icc_single) / (n0 * (1.0 - icc_single))
-            b_coef = 1.0 + (k0 * icc_single * (n0 - 1.0)) / (n0 * (1.0 - icc_single))
-            v_num = (a_coef * f_j + b_coef) ** 2
-            v_den = ((a_coef * f_j) ** 2) / df_c + (b_coef**2) / df_e
-            v_df = v_num / v_den if v_den > 0 else df_e
-            v_df = max(1.0, float(v_df))
-            df1_out, df2_out = df_u, v_df
-
-            f_star = float(stats.f.ppf(1.0 - alpha_tail, df_u, v_df))
-            f_dstar = float(stats.f.ppf(1.0 - alpha_tail, v_df, df_u))
-            c_term = k0 * ms_c + (k0 * n0 - k0 - n0) * ms_e
-            low_1 = (n0 * (ms_u - f_star * ms_e)) / (f_star * c_term + n0 * ms_u)
-            high_1 = (n0 * (f_dstar * ms_u - ms_e)) / (c_term + n0 * f_dstar * ms_u)
-            if unit == "single":
-                low, high = float(low_1), float(high_1)
-            else:
-                low = float((k0 * low_1) / (1.0 + (k0 - 1.0) * low_1))
-                high = float((k0 * high_1) / (1.0 + (k0 - 1.0) * high_1))
-        elif ms_e == 0.0 and ms_u > 0:
-            df1_out, df2_out = df_u, df_e
-            low, high = float(icc_val), float(icc_val)
-        else:
+        if unbalanced_zero_mse:
+            f_val = np.nan
+            p_val = np.nan
             df1_out, df2_out = df_u, df_e
             low, high = np.nan, np.nan
+            warnings.warn(
+                "Unbalanced two-way ICC residual variance is zero (Henderson's Method 1 "
+                "estimate clamped at 0); analytical F-test, p-value, and confidence interval "
+                "are set to NaN. Use .bootstrap() for valid uncertainty intervals.",
+                ReliabilityWarning,
+                stacklevel=2,
+            )
+        else:
+            f_val = float(ms_u / ms_e) if ms_e > 0 else np.inf
+            p_val = float(stats.f.sf(f_val, df_u, df_e)) if math.isfinite(f_val) else 0.0
+            if math.isfinite(icc_single) and ms_e > 0 and abs(1.0 - icc_single) > 1e-12:
+                f_j = ms_c / ms_e
+                a_coef = (k0 * icc_single) / (n0 * (1.0 - icc_single))
+                b_coef = 1.0 + (k0 * icc_single * (n0 - 1.0)) / (n0 * (1.0 - icc_single))
+                v_num = (a_coef * f_j + b_coef) ** 2
+                v_den = ((a_coef * f_j) ** 2) / df_c + (b_coef**2) / df_e
+                v_df = v_num / v_den if v_den > 0 else df_e
+                v_df = max(1.0, float(v_df))
+                df1_out, df2_out = df_u, v_df
+
+                f_star = float(stats.f.ppf(1.0 - alpha_tail, df_u, v_df))
+                f_dstar = float(stats.f.ppf(1.0 - alpha_tail, v_df, df_u))
+                c_term = k0 * ms_c + (k0 * n0 - k0 - n0) * ms_e
+                low_1 = (n0 * (ms_u - f_star * ms_e)) / (f_star * c_term + n0 * ms_u)
+                high_1 = (n0 * (f_dstar * ms_u - ms_e)) / (c_term + n0 * f_dstar * ms_u)
+                if unit == "single":
+                    low, high = float(low_1), float(high_1)
+                else:
+                    low = float((k0 * low_1) / (1.0 + (k0 - 1.0) * low_1))
+                    high = float((k0 * high_1) / (1.0 + (k0 - 1.0) * high_1))
+                if not vc.balanced:
+                    warnings.warn(
+                        "Unbalanced two-way ICC uses balanced McGraw & Wong F/Satterthwaite "
+                        "analytical CI approximations with Henderson's Method 1 variance "
+                        "components; use .bootstrap() for design-consistent intervals.",
+                        ReliabilityWarning,
+                        stacklevel=2,
+                    )
+            elif ms_e == 0.0 and ms_u > 0:
+                df1_out, df2_out = df_u, df_e
+                low, high = np.nan, np.nan
+                warnings.warn(
+                    "Two-way agreement ICC has zero residual mean square; analytical "
+                    "confidence interval is set to NaN. Use .bootstrap() for uncertainty "
+                    "intervals.",
+                    ReliabilityWarning,
+                    stacklevel=2,
+                )
+            else:
+                df1_out, df2_out = df_u, df_e
+                low, high = np.nan, np.nan
 
     return ICCComputation(
         code=code,
@@ -556,6 +635,290 @@ def compute_icc(
     )
 
 
+def _icc_cluster_stats(
+    z_all: FloatArray,
+    y_all: FloatArray,
+    y2_all: FloatArray,
+    cluster_of_unit: IntArray,
+    n_clusters: int,
+    *,
+    complete_case: bool,
+) -> tuple[FloatArray, FloatArray, FloatArray] | None:
+    """Aggregate per-unit ICC/G-theory sufficient statistics to cluster level.
+
+    Returns ``(c_scalars, c_nj, c_yj)`` where ``c_scalars`` has shape
+    ``(n_clusters, 6)`` holding ``[n, total_n, t_u, t_o, y_dotdot, sum_ri_sq]``,
+    and ``c_nj``, ``c_yj`` have shape ``(n_clusters, n_coders)``. Returns ``None``
+    when fewer than two units satisfy ``complete_case`` / pairable requirements.
+    """
+    n_coders = z_all.shape[1]
+    ri_all = z_all.sum(axis=1)
+    keep_u = ri_all == n_coders if complete_case else ri_all >= 2
+    n_kept = int(keep_u.sum())
+    if n_kept < 2:
+        return None
+
+    z_m = z_all[keep_u]
+    y_m = y_all[keep_u]
+    y2_m = y2_all[keep_u]
+    ri = ri_all[keep_u]
+
+    # If cells hold at most one rating each, recenter observed y_m before squaring
+    # so even direct callers with large location offsets keep full float64 precision.
+    if np.all((z_m == 0.0) | (z_m == 1.0)):
+        obs_mask = z_m == 1.0
+        obs_y = y_m[obs_mask]
+        if obs_y.size > 0:
+            y_c = _center_values(obs_y)
+            y_m = np.zeros_like(y_m)
+            y_m[obs_mask] = y_c
+            y2_m = y_m * y_m
+
+    yi_dot = y_m.sum(axis=1)
+    u_scalars = np.column_stack(
+        [
+            np.ones(n_kept, dtype=float),
+            ri,
+            (yi_dot * yi_dot) / ri,
+            y2_m.sum(axis=1),
+            yi_dot,
+            ri * ri,
+        ]
+    )
+    kept_clusters = cluster_of_unit[keep_u]
+    ind = sparse.csr_array(
+        (np.ones(n_kept, dtype=float), (kept_clusters, np.arange(n_kept))),
+        shape=(n_clusters, n_kept),
+    )
+    c_scalars = np.asarray(ind @ u_scalars, dtype=float)
+    c_nj = np.asarray(ind @ z_m, dtype=float)
+    c_yj = np.asarray(ind @ y_m, dtype=float)
+    return c_scalars, c_nj, c_yj
+
+
+def _icc_or_gtheory_from_stats(
+    n_b: FloatArray,
+    tot_n_b: FloatArray,
+    t_u_b: FloatArray,
+    t_o_b: FloatArray,
+    y_dotdot_b: FloatArray,
+    sum_ri_sq_b: FloatArray,
+    nj_b: FloatArray,
+    yj_b: FloatArray,
+    *,
+    mode: Literal["icc", "e_rho2", "phi"],
+    model: ICCModel = "two_way_random",
+    agreement: ICCAgreement = "agreement",
+    unit: ICCUnit = "single",
+    complete_case: bool = False,
+    target_k: float | None = None,
+) -> FloatArray:
+    """Vectorized ICC or G-theory evaluation from replicate sufficient statistics."""
+    m_count = len(n_b)
+    if m_count == 0:
+        return np.empty(0, dtype=float)
+
+    active_c = nj_b > 0.0
+    k_b = active_c.sum(axis=1).astype(float)
+    valid = (n_b >= 2.0) & (tot_n_b > n_b) & (k_b >= 2.0)
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        safe_nj = np.where(active_c, nj_b, 1.0)
+        t_c_b = np.sum(np.where(active_c, (yj_b * yj_b) / safe_nj, 0.0), axis=1)
+        t_mu_b = (y_dotdot_b * y_dotdot_b) / tot_n_b
+        k1_b = sum_ri_sq_b / tot_n_b
+        k2_b = np.sum(np.where(active_c, nj_b * nj_b, 0.0), axis=1) / tot_n_b
+        df_u_b = n_b - 1.0
+        k0_b = (tot_n_b - k1_b) / df_u_b
+        valid &= k0_b > 0.0
+
+        one_way = model == "one_way" and mode == "icc"
+        if one_way:
+            df_w_b = tot_n_b - n_b
+            valid &= df_w_b > 0.0
+            ms_u = np.maximum(0.0, t_u_b - t_mu_b) / df_u_b
+            ms_w = np.maximum(0.0, t_o_b - t_u_b) / df_w_b
+            valid &= ~((ms_u == 0.0) & (ms_w == 0.0))
+            if unit == "single":
+                denom = ms_u + (k0_b - 1.0) * ms_w
+                out = np.where(valid & (denom != 0.0), (ms_u - ms_w) / denom, np.nan)
+            else:
+                out = np.where(valid & (ms_u != 0.0), (ms_u - ms_w) / ms_u, np.nan)
+            return np.asarray(out, dtype=float)
+
+        df_c_b = k_b - 1.0
+        df_e_b = tot_n_b - n_b - k_b + 1.0
+        valid &= df_e_b > 0.0
+        n0_b = np.where(df_c_b > 0.0, (tot_n_b - k2_b) / df_c_b, n_b)
+
+        if complete_case:
+            ms_u = np.maximum(0.0, t_u_b - t_mu_b) / df_u_b
+            ms_c = np.maximum(0.0, t_c_b - t_mu_b) / df_c_b
+            ms_e = np.maximum(0.0, t_o_b - t_u_b - t_c_b + t_mu_b) / df_e_b
+            sig_e = ms_e
+            sig_u = (ms_u - ms_e) / k_b
+            sig_c = (ms_c - ms_e) / n_b
+        else:
+            lhs = np.empty((m_count, 3, 3), dtype=float)
+            lhs[:, 0, 0] = tot_n_b - k1_b
+            lhs[:, 0, 1] = n_b - k2_b
+            lhs[:, 0, 2] = n_b - 1.0
+            lhs[:, 1, 0] = k_b - k1_b
+            lhs[:, 1, 1] = tot_n_b - k2_b
+            lhs[:, 1, 2] = k_b - 1.0
+            lhs[:, 2, 0] = tot_n_b - k1_b
+            lhs[:, 2, 1] = tot_n_b - k2_b
+            lhs[:, 2, 2] = tot_n_b - 1.0
+
+            rhs = np.empty((m_count, 3), dtype=float)
+            rhs[:, 0] = t_u_b - t_mu_b
+            rhs[:, 1] = t_c_b - t_mu_b
+            rhs[:, 2] = t_o_b - t_mu_b
+
+            sol = np.full((m_count, 3), np.nan, dtype=float)
+            solve_mask = valid & np.isfinite(lhs).all(axis=(1, 2)) & np.isfinite(rhs).all(axis=1)
+            if solve_mask.any():
+                sub_idx = np.flatnonzero(solve_mask)
+                sub_lhs = lhs[sub_idx]
+                sub_rhs = rhs[sub_idx]
+                dets = np.linalg.det(sub_lhs)
+                nonsing = np.abs(dets) > 0.0
+                if nonsing.any():
+                    ok_idx = sub_idx[nonsing]
+                    try:
+                        sol[ok_idx] = np.linalg.solve(sub_lhs[nonsing], sub_rhs[nonsing, :, None])[
+                            ..., 0
+                        ]
+                    except np.linalg.LinAlgError:
+                        for j in ok_idx:
+                            try:
+                                sol[j] = np.linalg.solve(lhs[j], rhs[j])
+                            except np.linalg.LinAlgError:
+                                valid[j] = False
+                if (~nonsing).any():
+                    valid[sub_idx[~nonsing]] = False
+
+            sig_u = sol[:, 0]
+            sig_c = sol[:, 1]
+            sig_e = np.maximum(0.0, sol[:, 2])
+            valid &= np.isfinite(sig_u) & np.isfinite(sig_c) & np.isfinite(sig_e)
+            ms_e = sig_e
+            ms_u = np.maximum(0.0, sig_e + k0_b * sig_u)
+            ms_c = np.maximum(0.0, sig_e + n0_b * sig_c)
+
+        if mode == "icc":
+            valid &= ~((ms_u == 0.0) & (ms_e == 0.0))
+            if agreement == "consistency":
+                if unit == "single":
+                    denom = ms_u + (k0_b - 1.0) * ms_e
+                    out = np.where(valid & (denom != 0.0), (ms_u - ms_e) / denom, np.nan)
+                else:
+                    out = np.where(valid & (ms_u != 0.0), (ms_u - ms_e) / ms_u, np.nan)
+            else:
+                if unit == "single":
+                    denom = ms_u + (k0_b - 1.0) * ms_e + (k0_b / n0_b) * (ms_c - ms_e)
+                    out = np.where(valid & (denom != 0.0), (ms_u - ms_e) / denom, np.nan)
+                else:
+                    denom = ms_u + (ms_c - ms_e) / n0_b
+                    out = np.where(valid & (denom != 0.0), (ms_u - ms_e) / denom, np.nan)
+            return np.asarray(out, dtype=float)
+
+        k_eval = np.full(m_count, float(target_k), dtype=float) if target_k is not None else k0_b
+        su = np.maximum(0.0, sig_u)
+        sc = np.maximum(0.0, sig_c)
+        se = np.maximum(0.0, sig_e)
+        den = su + se / k_eval if mode == "e_rho2" else su + (sc + se) / k_eval
+        out = np.where(valid & (den > 0.0), su / den, np.nan)
+        return np.asarray(out, dtype=float)
+
+
+def _replicate_icc_or_gtheory_from_clusters(
+    c_scalars: FloatArray,
+    c_nj: FloatArray,
+    c_yj: FloatArray,
+    weights: npt.ArrayLike,
+    *,
+    mode: Literal["icc", "e_rho2", "phi"],
+    model: ICCModel = "two_way_random",
+    agreement: ICCAgreement = "agreement",
+    unit: ICCUnit = "single",
+    complete_case: bool = False,
+    target_k: float | None = None,
+) -> FloatArray:
+    """Chunked bootstrap evaluation of ICC or G-theory from cluster sufficient statistics."""
+    w_clusters = np.atleast_2d(np.asarray(weights))
+    b_count, n_clusters = w_clusters.shape
+    n_coders = c_nj.shape[1]
+    out = np.empty(b_count, dtype=float)
+    batch = max(1, BATCH_FLOATS // max(n_clusters, n_coders, 9))
+    for start in range(0, b_count, batch):
+        wb = np.asarray(w_clusters[start : start + batch], dtype=float)
+        sc = wb @ c_scalars
+        nj_b = wb @ c_nj
+        yj_b = wb @ c_yj
+        out[start : start + len(wb)] = _icc_or_gtheory_from_stats(
+            sc[:, 0],
+            sc[:, 1],
+            sc[:, 2],
+            sc[:, 3],
+            sc[:, 4],
+            sc[:, 5],
+            nj_b,
+            yj_b,
+            mode=mode,
+            model=model,
+            agreement=agreement,
+            unit=unit,
+            complete_case=complete_case,
+            target_k=target_k,
+        )
+    return out
+
+
+def _jackknife_icc_or_gtheory_from_clusters(
+    c_scalars: FloatArray,
+    c_nj: FloatArray,
+    c_yj: FloatArray,
+    *,
+    mode: Literal["icc", "e_rho2", "phi"],
+    model: ICCModel = "two_way_random",
+    agreement: ICCAgreement = "agreement",
+    unit: ICCUnit = "single",
+    complete_case: bool = False,
+    target_k: float | None = None,
+) -> FloatArray:
+    """Closed-form O(N_clusters) leave-one-cluster-out jackknife for ICC / G-theory."""
+    n_clusters = len(c_scalars)
+    n_coders = c_nj.shape[1]
+    tot_scalars = c_scalars.sum(axis=0)
+    tot_nj = c_nj.sum(axis=0)
+    tot_yj = c_yj.sum(axis=0)
+    out = np.empty(n_clusters, dtype=float)
+    batch = max(1, BATCH_FLOATS // max(n_coders, 9))
+    for start in range(0, n_clusters, batch):
+        end = min(start + batch, n_clusters)
+        sc = tot_scalars[None, :] - c_scalars[start:end]
+        nj_b = tot_nj[None, :] - c_nj[start:end]
+        yj_b = tot_yj[None, :] - c_yj[start:end]
+        out[start:end] = _icc_or_gtheory_from_stats(
+            sc[:, 0],
+            sc[:, 1],
+            sc[:, 2],
+            sc[:, 3],
+            sc[:, 4],
+            sc[:, 5],
+            nj_b,
+            yj_b,
+            mode=mode,
+            model=model,
+            agreement=agreement,
+            unit=unit,
+            complete_case=complete_case,
+            target_k=target_k,
+        )
+    return out
+
+
 def _replicate_icc_or_gtheory(
     z_all: FloatArray,
     y_all: FloatArray,
@@ -570,145 +933,32 @@ def _replicate_icc_or_gtheory(
     complete_case: bool = False,
     target_k: float | None = None,
 ) -> FloatArray:
-    """Vectorized ICC or G-theory (E_rho2 / Phi) across bootstrap cluster weight vectors."""
-    w_clusters = np.atleast_2d(np.asarray(weights, dtype=float))
-    unit_w = w_clusters[:, cluster_of_unit]  # (B, U)
-    b_count = len(unit_w)
-    n_coders = z_all.shape[1]
-
-    ri_all = z_all.sum(axis=1)
-    keep_u = ri_all == n_coders if complete_case else ri_all >= 2
-
-    if int(keep_u.sum()) < 2:
+    """Vectorized chunked ICC or G-theory (E_rho2 / Phi) across cluster weight vectors."""
+    w_clusters = np.atleast_2d(np.asarray(weights))
+    b_count, n_clusters = w_clusters.shape
+    stats_tuple = _icc_cluster_stats(
+        z_all,
+        y_all,
+        y2_all,
+        cluster_of_unit,
+        n_clusters,
+        complete_case=complete_case,
+    )
+    if stats_tuple is None:
         return np.full(b_count, np.nan)
-
-    uw = unit_w[:, keep_u]  # (B, U_kept)
-    z_m = z_all[keep_u]  # (U_kept, R)
-    y_m = y_all[keep_u]  # (U_kept, R)
-    y2_m = y2_all[keep_u]  # (U_kept, R)
-    ri = ri_all[keep_u]  # (U_kept,)
-
-    yi_dot = y_m.sum(axis=1)  # (U_kept,)
-    t_u_unit = (yi_dot * yi_dot) / ri
-    t_o_unit = y2_m.sum(axis=1)
-    ri_sq = ri * ri
-
-    n_b = uw.sum(axis=1)  # (B,)
-    total_n_b = uw @ ri  # (B,)
-    t_u_b = uw @ t_u_unit  # (B,)
-    t_o_b = uw @ t_o_unit  # (B,)
-    y_dotdot_b = uw @ yi_dot  # (B,)
-    sum_ri_sq_b = uw @ ri_sq  # (B,)
-
-    nj_b = uw @ z_m  # (B, R)
-    yj_b = uw @ y_m  # (B, R)
-
-    out = np.full(b_count, np.nan, dtype=float)
-    one_way = model == "one_way" and mode == "icc"
-
-    for b in range(b_count):
-        nb = float(n_b[b])
-        tot_n = float(total_n_b[b])
-        if nb < 2.0 or tot_n <= nb:
-            continue
-        njb = nj_b[b]
-        active_c = njb > 0
-        kb = int(active_c.sum())
-        if kb < 2:
-            continue
-        njb_act = njb[active_c]
-        yjb_act = yj_b[b, active_c]
-
-        t_o = float(t_o_b[b])
-        t_u = float(t_u_b[b])
-        t_c = float(np.sum((yjb_act * yjb_act) / njb_act))
-        t_mu = float((y_dotdot_b[b] ** 2) / tot_n)
-
-        k1 = float(sum_ri_sq_b[b] / tot_n)
-        k2 = float(np.sum(njb_act * njb_act) / tot_n)
-        df_u = nb - 1.0
-        k0 = (tot_n - k1) / df_u
-        if k0 <= 0:
-            continue
-
-        if one_way:
-            df_w = tot_n - nb
-            if df_w <= 0:
-                continue
-            ms_u = max(0.0, t_u - t_mu) / df_u
-            ms_w = max(0.0, t_o - t_u) / df_w
-            if ms_u == 0.0 and ms_w == 0.0:
-                continue
-            if unit == "single":
-                denom = ms_u + (k0 - 1.0) * ms_w
-                out[b] = (ms_u - ms_w) / denom if denom != 0 else np.nan
-            else:
-                out[b] = (ms_u - ms_w) / ms_u if ms_u != 0 else np.nan
-            continue
-
-        df_c = float(kb - 1)
-        df_e = tot_n - nb - kb + 1.0
-        if df_e <= 0:
-            continue
-        n0 = (tot_n - k2) / df_c if df_c > 0 else nb
-
-        if complete_case:
-            ms_u = max(0.0, t_u - t_mu) / df_u
-            ms_c = max(0.0, t_c - t_mu) / df_c
-            ms_e = max(0.0, t_o - t_u - t_c + t_mu) / df_e
-            sig_e = ms_e
-            sig_u = (ms_u - ms_e) / kb
-            sig_c = (ms_c - ms_e) / nb
-        else:
-            lhs = np.array(
-                [
-                    [tot_n - k1, nb - k2, nb - 1.0],
-                    [kb - k1, tot_n - k2, kb - 1.0],
-                    [tot_n - k1, tot_n - k2, tot_n - 1.0],
-                ],
-                dtype=float,
-            )
-            rhs = np.array([t_u - t_mu, t_c - t_mu, t_o - t_mu], dtype=float)
-            try:
-                sol = np.linalg.solve(lhs, rhs)
-            except np.linalg.LinAlgError:
-                continue
-            sig_u = float(sol[0])
-            sig_c = float(sol[1])
-            sig_e = max(0.0, float(sol[2]))
-            ms_e = sig_e
-            ms_u = max(0.0, sig_e + k0 * sig_u)
-            ms_c = max(0.0, sig_e + n0 * sig_c)
-
-        if mode == "icc":
-            if ms_u == 0.0 and ms_e == 0.0:
-                continue
-            if agreement == "consistency":
-                if unit == "single":
-                    denom = ms_u + (k0 - 1.0) * ms_e
-                    out[b] = (ms_u - ms_e) / denom if denom != 0 else np.nan
-                else:
-                    out[b] = (ms_u - ms_e) / ms_u if ms_u != 0 else np.nan
-            else:
-                if unit == "single":
-                    denom = ms_u + (k0 - 1.0) * ms_e + (k0 / n0) * (ms_c - ms_e)
-                    out[b] = (ms_u - ms_e) / denom if denom != 0 else np.nan
-                else:
-                    denom = ms_u + (ms_c - ms_e) / n0
-                    out[b] = (ms_u - ms_e) / denom if denom != 0 else np.nan
-        else:
-            k_eval = float(target_k) if target_k is not None else k0
-            su = max(0.0, sig_u)
-            sc = max(0.0, sig_c)
-            se = max(0.0, sig_e)
-            if mode == "e_rho2":
-                den = su + se / k_eval
-                out[b] = su / den if den > 0 else np.nan
-            else:
-                den = su + (sc + se) / k_eval
-                out[b] = su / den if den > 0 else np.nan
-
-    return out
+    c_scalars, c_nj, c_yj = stats_tuple
+    return _replicate_icc_or_gtheory_from_clusters(
+        c_scalars,
+        c_nj,
+        c_yj,
+        w_clusters,
+        mode=mode,
+        model=model,
+        agreement=agreement,
+        unit=unit,
+        complete_case=complete_case,
+        target_k=target_k,
+    )
 
 
 @dataclass(frozen=True, eq=False)
@@ -798,8 +1048,8 @@ class ICCResult:
     values: tuple[Any, ...]
     coders: tuple[str, ...]
     missing_policies: tuple[str, ...]
-    abstain_as: str
-    inapplicable_as: str
+    abstain_as: Any
+    inapplicable_as: Any
     estimates: Mapping[str, ICCEstimate]
     coverage: Coverage
     warnings: tuple[RecordedWarning, ...]
@@ -875,7 +1125,7 @@ class ICCResult:
 
         for name, est in self.estimates.items():
             inp = sample.inputs[name]
-            y_vals = num_domain[inp.value_idx]
+            y_vals = _center_values(num_domain[inp.value_idx])
             z_all = sparse.csr_array(
                 (np.ones(len(y_vals), dtype=float), (inp.unit_idx, inp.coder_idx)),
                 shape=(n_total_units, n_coders),
@@ -889,53 +1139,67 @@ class ICCResult:
                 shape=(n_total_units, n_coders),
             ).toarray()
 
-            distribution = _replicate_icc_or_gtheory(
-                z_all=z_all,
-                y_all=y_all,
-                y2_all=y2_all,
-                cluster_of_unit=plan.cluster_of_unit,
-                weights=weights,
-                mode="icc",
-                model=self.model,
-                agreement=self.agreement,
-                unit=self.unit,
+            stats_tuple = _icc_cluster_stats(
+                z_all,
+                y_all,
+                y2_all,
+                plan.cluster_of_unit,
+                n_clusters,
                 complete_case=self.complete_case,
             )
-            if method == "percentile":
-                intervals[name] = percentile_interval(
-                    name, est.icc, distribution, confidence, alpha_min
-                )
+            if stats_tuple is None:
+                distribution = np.full(n_resamples, np.nan, dtype=float)
             else:
-                ones_w = np.ones((1, n_clusters), dtype=float)
-                theta_hat = float(
-                    _replicate_icc_or_gtheory(
-                        z_all=z_all,
-                        y_all=y_all,
-                        y2_all=y2_all,
-                        cluster_of_unit=plan.cluster_of_unit,
-                        weights=ones_w,
-                        mode="icc",
-                        model=self.model,
-                        agreement=self.agreement,
-                        unit=self.unit,
-                        complete_case=self.complete_case,
-                    )[0]
-                )
-                jack_weights = np.ones((n_clusters, n_clusters), dtype=float) - np.eye(
-                    n_clusters, dtype=float
-                )
-                jackknife = _replicate_icc_or_gtheory(
-                    z_all=z_all,
-                    y_all=y_all,
-                    y2_all=y2_all,
-                    cluster_of_unit=plan.cluster_of_unit,
-                    weights=jack_weights,
+                c_scalars, c_nj, c_yj = stats_tuple
+                distribution = _replicate_icc_or_gtheory_from_clusters(
+                    c_scalars,
+                    c_nj,
+                    c_yj,
+                    weights,
                     mode="icc",
                     model=self.model,
                     agreement=self.agreement,
                     unit=self.unit,
                     complete_case=self.complete_case,
                 )
+            if method == "percentile":
+                intervals[name] = percentile_interval(
+                    name, est.icc, distribution, confidence, alpha_min
+                )
+            else:
+                if stats_tuple is None:
+                    theta_hat = np.nan
+                    jackknife = np.full(n_clusters, np.nan, dtype=float)
+                else:
+                    c_scalars, c_nj, c_yj = stats_tuple
+                    tot_sc = c_scalars.sum(axis=0, keepdims=True)
+                    theta_hat = float(
+                        _icc_or_gtheory_from_stats(
+                            tot_sc[:, 0],
+                            tot_sc[:, 1],
+                            tot_sc[:, 2],
+                            tot_sc[:, 3],
+                            tot_sc[:, 4],
+                            tot_sc[:, 5],
+                            c_nj.sum(axis=0, keepdims=True),
+                            c_yj.sum(axis=0, keepdims=True),
+                            mode="icc",
+                            model=self.model,
+                            agreement=self.agreement,
+                            unit=self.unit,
+                            complete_case=self.complete_case,
+                        )[0]
+                    )
+                    jackknife = _jackknife_icc_or_gtheory_from_clusters(
+                        c_scalars,
+                        c_nj,
+                        c_yj,
+                        mode="icc",
+                        model=self.model,
+                        agreement=self.agreement,
+                        unit=self.unit,
+                        complete_case=self.complete_case,
+                    )
                 interval = bca_interval(
                     name, est.icc, distribution, theta_hat, jackknife, confidence, alpha_min
                 )
@@ -1028,7 +1292,8 @@ class ICCResult:
                 "agreement": self.agreement,
                 "unit": self.unit,
                 "design": self.design,
-                "coders": len(self.coders),
+                "coders": self.coverage.n_coders,
+                "units": self.coverage.n_units,
             },
             self.to_frame(),
             warnings=self.warnings,
@@ -1201,8 +1466,8 @@ class GTheoryResult:
     values: tuple[Any, ...]
     coders: tuple[str, ...]
     missing_policies: tuple[str, ...]
-    abstain_as: str
-    inapplicable_as: str
+    abstain_as: Any
+    inapplicable_as: Any
     estimates: Mapping[str, GTheoryEstimate]
     d_study: pd.DataFrame
     coverage: Coverage
@@ -1294,7 +1559,7 @@ class GTheoryResult:
 
         for name, est in self.estimates.items():
             inp = sample.inputs[name]
-            y_vals = num_domain[inp.value_idx]
+            y_vals = _center_values(num_domain[inp.value_idx])
             z_all = sparse.csr_array(
                 (np.ones(len(y_vals), dtype=float), (inp.unit_idx, inp.coder_idx)),
                 shape=(n_total_units, n_coders),
@@ -1323,47 +1588,61 @@ class GTheoryResult:
                     den = su + (sc + se) / k_eval
                     point = su / den if den > 0 else np.nan
 
-            distribution = _replicate_icc_or_gtheory(
-                z_all=z_all,
-                y_all=y_all,
-                y2_all=y2_all,
-                cluster_of_unit=plan.cluster_of_unit,
-                weights=weights,
-                mode=coefficient,
+            stats_tuple = _icc_cluster_stats(
+                z_all,
+                y_all,
+                y2_all,
+                plan.cluster_of_unit,
+                n_clusters,
                 complete_case=self.complete_case,
-                target_k=target_k,
             )
+            if stats_tuple is None:
+                distribution = np.full(n_resamples, np.nan, dtype=float)
+            else:
+                c_scalars, c_nj, c_yj = stats_tuple
+                distribution = _replicate_icc_or_gtheory_from_clusters(
+                    c_scalars,
+                    c_nj,
+                    c_yj,
+                    weights,
+                    mode=coefficient,
+                    complete_case=self.complete_case,
+                    target_k=target_k,
+                )
             if method == "percentile":
                 intervals[name] = percentile_interval(
                     name, point, distribution, confidence, alpha_min
                 )
             else:
-                ones_w = np.ones((1, n_clusters), dtype=float)
-                theta_hat = float(
-                    _replicate_icc_or_gtheory(
-                        z_all=z_all,
-                        y_all=y_all,
-                        y2_all=y2_all,
-                        cluster_of_unit=plan.cluster_of_unit,
-                        weights=ones_w,
+                if stats_tuple is None:
+                    theta_hat = np.nan
+                    jackknife = np.full(n_clusters, np.nan, dtype=float)
+                else:
+                    c_scalars, c_nj, c_yj = stats_tuple
+                    tot_sc = c_scalars.sum(axis=0, keepdims=True)
+                    theta_hat = float(
+                        _icc_or_gtheory_from_stats(
+                            tot_sc[:, 0],
+                            tot_sc[:, 1],
+                            tot_sc[:, 2],
+                            tot_sc[:, 3],
+                            tot_sc[:, 4],
+                            tot_sc[:, 5],
+                            c_nj.sum(axis=0, keepdims=True),
+                            c_yj.sum(axis=0, keepdims=True),
+                            mode=coefficient,
+                            complete_case=self.complete_case,
+                            target_k=target_k,
+                        )[0]
+                    )
+                    jackknife = _jackknife_icc_or_gtheory_from_clusters(
+                        c_scalars,
+                        c_nj,
+                        c_yj,
                         mode=coefficient,
                         complete_case=self.complete_case,
                         target_k=target_k,
-                    )[0]
-                )
-                jack_weights = np.ones((n_clusters, n_clusters), dtype=float) - np.eye(
-                    n_clusters, dtype=float
-                )
-                jackknife = _replicate_icc_or_gtheory(
-                    z_all=z_all,
-                    y_all=y_all,
-                    y2_all=y2_all,
-                    cluster_of_unit=plan.cluster_of_unit,
-                    weights=jack_weights,
-                    mode=coefficient,
-                    complete_case=self.complete_case,
-                    target_k=target_k,
-                )
+                    )
                 interval = bca_interval(
                     name, point, distribution, theta_hat, jackknife, confidence, alpha_min
                 )
@@ -1453,7 +1732,7 @@ class GTheoryResult:
             f"Generalizability Theory ({self.design})",
             {
                 "design": self.design,
-                "coders": len(self.coders),
+                "coders": self.coverage.n_coders,
                 "units": self.coverage.n_units,
             },
             self.to_frame(),

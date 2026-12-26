@@ -397,7 +397,7 @@ class AlphaResult:
             {
                 "design": self.design,
                 "measurement": self.measurement,
-                "coders": len(self.coders),
+                "coders": self.coverage.n_coders,
                 "units": self.coverage.n_units,
             },
             self.to_frame(),

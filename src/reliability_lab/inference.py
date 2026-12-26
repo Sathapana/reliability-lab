@@ -470,13 +470,14 @@ def bca_interval(
     z0, a_hat = bca_parameters(distribution, theta_hat, jackknife)
     with np.errstate(divide="ignore", invalid="ignore"):
         num = z0 + np.array([z_alpha, -z_alpha])
-        levels = special.ndtr(z0 + num / (1.0 - a_hat * num))
+        denom = 1.0 - a_hat * num
+        levels = special.ndtr(z0 + num / denom)
     low = high = np.nan
     reason: str | None = None
-    if not failed.any() and np.isfinite(levels).all():
+    if not failed.any() and np.isfinite(levels).all() and (denom > 0.0).all():
         low, high = (float(q) for q in np.quantile(distribution, levels))
     else:
-        reason = _bca_failure(failed, z0, jackknife)
+        reason = _bca_failure(failed, z0, jackknife, denom)
     defined = distribution[~failed]
     below = float((defined < alpha_min).mean()) if alpha_min is not None and len(defined) else None
     return Interval(
@@ -509,7 +510,12 @@ def bca_parameters(
     return float(z0), float(a_hat)
 
 
-def _bca_failure(failed: npt.NDArray[np.bool_], z0: float, jackknife: FloatArray) -> str:
+def _bca_failure(
+    failed: npt.NDArray[np.bool_],
+    z0: float,
+    jackknife: FloatArray,
+    denom: FloatArray | None = None,
+) -> str:
     """Why a BCa interval is undefined, checked in the order the formula needs its parts."""
     if failed.any():
         return (
@@ -530,6 +536,11 @@ def _bca_failure(failed: npt.NDArray[np.bool_], z0: float, jackknife: FloatArray
         return (
             "the BCa interval is undefined: alpha is the same with any one cluster left "
             "out, so the acceleration is undefined"
+        )
+    if denom is not None and not (denom > 0.0).all():
+        return (
+            "the BCa interval is undefined: the acceleration denominator crosses zero, "
+            "so the adjusted quantile map is not monotone"
         )
     return "the BCa interval is undefined: its adjusted quantile levels are not finite"
 
@@ -599,22 +610,35 @@ def decision_p_value(
     # The upper end of an interval is minus the lower end of the negated replicates,
     # whose BCa bias correction and acceleration change sign.
     mirrored = None if bca is None else (-bca[0], -bca[1])
-    return max(lower, _one_sided_p(-replicates, -margin, confidence, mirrored))
+    upper = _one_sided_p(-replicates, -margin, confidence, mirrored)
+    if math.isnan(lower) or math.isnan(upper):
+        return math.nan
+    return max(lower, upper)
 
 
 def _one_sided_p(
     replicates: FloatArray, bound: float, confidence: float, bca: tuple[float, float] | None
 ) -> float:
-    """The smallest one-sided level at which the lower end exceeds ``bound``."""
+    """The smallest one-sided level at which the lower end exceeds ``bound``.
+
+    Applies the finite-Monte-Carlo Phipson-Smyth lower bound ``1 / (B + 1)`` so
+    finite resamples never produce an exact zero p-value that remains zero under
+    multiplicity adjustment.
+    """
+    n = len(replicates)
+    if n == 0:
+        return math.nan
+    floor = 1.0 / (n + 1)
     rank = _rank_at_most(np.sort(replicates), bound)
     if bca is None or rank in (0.0, 1.0):
-        return rank
+        return max(rank, floor)
     z0, a_hat = bca
     t = float(special.ndtri(rank)) - z0
     z_tail = float(special.ndtri((1.0 - confidence) / 2.0))
     if not (1.0 + a_hat * t > 0 and 1.0 - a_hat * (z0 + z_tail) > 0):
         return math.nan
-    return float(special.ndtr(t / (1.0 + a_hat * t) - z0))
+    p = float(special.ndtr(t / (1.0 + a_hat * t) - z0))
+    return max(p, floor)
 
 
 def _rank_at_most(ordered: FloatArray, bound: float) -> float:
@@ -1079,11 +1103,12 @@ def coder_jackknife(
             continue
         se = float(np.sqrt((m - 1) / m * np.sum((without - without.mean()) ** 2)))
         errors[name] = se
-        # Alpha cannot exceed 1, so the upper end is capped there.
+        # Alpha cannot exceed 1; clamp the lower bound at min(point, -1.0) so small-m
+        # t intervals do not overshoot below -1 without ever clipping above point.
         intervals[name] = Interval(
             estimate=name,
             point=point,
-            low=point - t * se,
+            low=max(point - t * se, min(point, -1.0)),
             high=min(point + t * se, 1.0),
             n_resamples=m,
             n_failed=0,
@@ -1210,12 +1235,18 @@ def compare(
     p_values: dict[str, float] = {}
     adjusted_p_values: dict[str, float] = {}
     if test is not None and margin is not None:
+        alpha_level = (1.0 - confidence) / 2.0
         for name, interval in differences.items():
             bca = bca_params.get(name) if interval.method_used == "bca" else None
             verdicts[name] = verdict(test, margin, interval)
             p_values[name] = decision_p_value(test, margin, interval, confidence, bca)
         if adjust != "none":
             adjusted_p_values = adjust_p_values(p_values, adjust)
+            for name, adj_p in adjusted_p_values.items():
+                if verdicts[name] == REJECTS[test] and not (
+                    math.isfinite(adj_p) and adj_p < alpha_level
+                ):
+                    verdicts[name] = "inconclusive"
 
     recorded.extend(_interval_warnings(differences, n_resamples))
     within = " within strata" if strata else ""
@@ -1228,10 +1259,11 @@ def compare(
     if test is not None:
         notes += (_test_note(test, margin, confidence),)
         if adjust != "none":
+            alpha_level = (1.0 - confidence) / 2.0
             notes += (
                 f"Adjusted p-values ({adjust}) control multiplicity across the "
-                f"{len(p_values)} reported missing-data policies; verdicts still read the "
-                "declared confidence interval directly.",
+                f"{len(p_values)} reported missing-data policies; rejection verdicts "
+                f"require adjusted p < {alpha_level:g}.",
             )
 
     def arm(res: AlphaResult, ints: dict[str, Interval]) -> BootstrapResult:

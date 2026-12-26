@@ -78,7 +78,9 @@ def test_percentile_p_values_on_a_known_distribution() -> None:
     interval = percentile_interval("as_missing", 0.0, replicates, 0.95)
     assert decision_p_value("non_inferiority", 0.4, interval, 0.95) == pytest.approx(0.1)
     assert decision_p_value("equivalence", 0.45, interval, 0.95) == pytest.approx(0.05)
-    assert decision_p_value("non_inferiority", 0.6, interval, 0.95) == 0.0
+    assert decision_p_value("non_inferiority", 0.6, interval, 0.95) == pytest.approx(
+        1.0 / (len(replicates) + 1)
+    )
     # Undefined replicates are left out, as the interval leaves them out.
     with_failures = np.concatenate([replicates, [np.nan] * 7])
     interval = percentile_interval("as_missing", 0.0, with_failures, 0.95)
@@ -92,10 +94,16 @@ def _check_consistency(
     rejected = verdict(test, margin, interval) == REJECTS[test]
     if math.isnan(p):
         return
-    assert 0 <= p <= 1
+    n_defined = int(np.sum(~np.isnan(interval.distribution)))
+    mc_floor = 1.0 / (n_defined + 1)
+    assert mc_floor <= p <= 1
     # Exact ties sit on a measure-zero boundary; float rounding may break them.
-    if abs(p - tail) > 1e-9:
-        assert (p < tail) == rejected
+    # When 1 / (B + 1) >= tail, finite Monte Carlo resolution cannot support p < tail.
+    if mc_floor < tail:
+        if abs(p - tail) > 1e-9:
+            assert (p < tail) == rejected
+    else:
+        assert not (p < tail)
 
 
 @settings(max_examples=300, deadline=None)

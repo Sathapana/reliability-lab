@@ -11,9 +11,16 @@ VALID_INIT_DESIGNS: tuple[str, ...] = (
     "inter_model",
     "prompt_robustness",
     "order_robustness",
-    "repeat_run",
+    "repeatability",
 )
-VALID_INIT_MEASUREMENTS: tuple[str, ...] = ("nominal", "ordinal", "interval", "ratio")
+VALID_INIT_MEASUREMENTS: tuple[str, ...] = (
+    "nominal",
+    "ordinal",
+    "interval",
+    "ratio",
+    "bipolar",
+    "circular",
+)
 
 
 def render_study_toml(
@@ -29,7 +36,21 @@ def render_study_toml(
             f"unknown measurement {measurement!r}; choose from {list(VALID_INIT_MEASUREMENTS)}"
         )
 
-    values_line = "[1, 2, 3, 4, 5]" if measurement != "nominal" else '["A", "B", "C"]'
+    if measurement == "nominal":
+        values_line = '["A", "B", "C"]'
+        circumference_line = ""
+    elif measurement == "bipolar":
+        values_line = "[-2, -1, 0, 1, 2]"
+        circumference_line = ""
+    elif measurement == "circular":
+        values_line = "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]"
+        circumference_line = (
+            "circumference = 12  "
+            "# period of the circular scale (e.g. 12 months, 24 hours, 360 degrees)\n"
+        )
+    else:
+        values_line = "[1, 2, 3, 4, 5]"
+        circumference_line = ""
     if design == "human_panel":
         coders_line = 'coders = ["rater_id"]'
         extra_cols = ""
@@ -47,7 +68,7 @@ def render_study_toml(
             '# prompt_hash = "prompt_hash"\n'
             '# rubric_version = "rubric_version"\n'
         )
-    elif design == "repeat_run":
+    elif design == "repeatability":
         coders_line = 'coders = ["model_id", "condition_id", "run_id"]'
         extra_cols = 'model_id = "model_id"\ncondition_id = "condition_id"\nrun_id = "run_id"\n'
         sidecar_block = (
@@ -55,6 +76,15 @@ def render_study_toml(
             '# path = "trace.csv"\n'
             '# condition = "condition_id"\n'
             '# deterministic = "deterministic"\n'
+        )
+    elif design == "order_robustness":
+        coders_line = 'coders = ["model_id", "condition_id"]'
+        extra_cols = 'model_id = "model_id"\ncondition_id = "condition_id"\n'
+        sidecar_block = (
+            "\n# [trace]  # required for order_robustness (or pass --trace trace.csv)\n"
+            '# path = "trace.csv"\n'
+            '# condition = "condition_id"\n'
+            '# candidate_order = "candidate_order"\n'
         )
     else:
         coders_line = 'coders = ["model_id", "condition_id"]'
@@ -64,7 +94,6 @@ def render_study_toml(
             '# path = "trace.csv"\n'
             '# condition = "condition_id"\n'
             '# prompt_hash = "prompt_hash"\n'
-            '# candidate_order = "candidate_order"\n'
         )
 
     policies_line = (
@@ -78,6 +107,7 @@ def render_study_toml(
         "# Run: reliability-lab evaluate study.toml ratings.csv --output report.json\n\n"
         "[study]\n"
         f'measurement = "{measurement}"\n'
+        f"{circumference_line}"
         f"values = {values_line}\n"
         f"{coders_line}\n"
         f'design = "{design}"\n'

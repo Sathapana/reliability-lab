@@ -1,8 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.7.1
+
+P0 statistical correctness, `O(U)` BCa memory scaling, and CLI/report hotfixes.
 
 - **Fix**: `AlphaResult.summary()` sizes the `D_o` and `D_e` columns from their values, so five-digit disagreements (common for interval and ordinal data on a few hundred units) no longer run into the `alpha` column.
+- **Core Statistical & Numerical Correctness (`inference.py`, `planning.py`, `llm/diagnostics.py`)**: Added BCa pole-crossing guard (`(1 - a_hat * num > 0).all()`) in `bca_interval` to prevent inverted `low > high` intervals; applied the Phipson–Smyth `1 / (B + 1)` Monte Carlo p-value floor in `_one_sided_p` and kept `verdicts` consistent with `adjusted_p_values` under `adjust="holm" | "fdr_bh"`; clamped `coder_jackknife` lower bound at `min(point, -1.0)`; fixed `plan_alpha(..., scheme="kalpha")` to check `pool.undefined_reason` instead of dead `UndefinedAlphaError` handling; replaced pooled i.i.d. Wilson intervals in `order_swap`, `length_bias`, and `self_enhancement` with unit-clustered Rao–Scott / Kish effective-sample-size intervals (`_clustered_wilson`).
+- **Companion Metrics Numerical Hardening & `O(U)` Scaling (`metrics/icc.py`, `metrics/gwet.py`, `metrics/kappa.py`)**: Added two-step median-then-mean centering in ICC and G-theory to prevent float64 cancellation under large location shifts (`+1e9`); unbalanced Henderson's Method 1 `ms_e == 0.0` now emits `NaN` analytical CIs/`p_value` with `ReliabilityWarning` instead of zero-width `[icc, icc]` or `[1.0, 1.0]` intervals (plus `ReliabilityWarning` when applying balanced $F$/Satterthwaite approximations to unbalanced two-way panels); replaced `1 - cdf` with `.sf()` and removed artificial `se_eff = 1e-15` when `se == 0.0` in Gwet/Kappa; added optional `period` parameter to `gwet_weight_matrix("circular", ...)`; eliminated `O(N_clusters^2)` dense jackknife and unbatched `(B, U)` memory spikes using `BATCH_FLOATS`-chunked cluster sufficient statistics, closed-form `O(N_clusters)` leave-one-cluster-out jackknives, and batched `3x3` `np.linalg.solve`; renamed `VarianceComponents.n_Effective` to `n_effective` (included in `to_dict()`, with deprecated `n_Effective` property alias) and aligned `abstain_as` / `inapplicable_as` typing to `Any`.
+- **CLI, Markdown & Error-Message Fixes (`cli/init.py`, `cli/config.py`, `report.py`, `study/_metrics.py`)**: Replaced broken `"repeat_run"` with `"repeatability"` in `reliability-lab init` (keeping `"repeat_run"` as a deprecated alias in `cli/config.py`); added `"bipolar"` and `"circular"` to `VALID_INIT_MEASUREMENTS`; fixed `.to_markdown()` across all 5 Result classes (`AlphaResult`, `GwetResult`, `KappaResult`, `ICCResult`, `GTheoryResult`) to report `self.coverage.n_coders` (and `units` on `ICCResult`); fixed `study/_metrics.py` multi-configuration `DesignError` messages to report column names via `SINGLE_CONFIGURATION[study._design]`.
 
 ## 0.7.0
 

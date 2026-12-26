@@ -165,6 +165,7 @@
         "df_coder": 2.0,
         "df_residual": 10.0,
         "k_effective": 3.0,
+        "n_effective": 6.0,
         "e_rho2": 0.9414893617021279,
         "phi": 0.9414893617021279,
         "balanced": true
@@ -211,6 +212,7 @@
         "df_coder": 2.0,
         "df_residual": 10.0,
         "k_effective": 3.0,
+        "n_effective": 6.0,
         "e_rho2": 0.9414893617021279,
         "phi": 0.9414893617021279,
         "balanced": true
@@ -257,6 +259,7 @@
         "df_coder": 2.0,
         "df_residual": 10.0,
         "k_effective": 3.0,
+        "n_effective": 6.0,
         "e_rho2": 0.9414893617021279,
         "phi": 0.9414893617021279,
         "balanced": true

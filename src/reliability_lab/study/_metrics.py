@@ -50,6 +50,18 @@ if TYPE_CHECKING:
     from reliability_lab.study._core import ReliabilityStudy
 
 
+def _require_single_configuration(study: ReliabilityStudy, metric_name: str) -> None:
+    if study._design in SINGLE_CONFIGURATION and len(study._configurations) > 1:
+        keys = SINGLE_CONFIGURATION[study._design]
+        raise DesignError(
+            f"{metric_name}() with design={study._design.value!r} cannot pool rows across the "
+            f"{len(study._configurations)} present "
+            f"configurations ({', '.join(keys)}: {preview(study._configurations)}), and "
+            f"{study._design.value} is measured on one. Compare them with "
+            "study.compare(a=..., b=...), or filter the ratings to one configuration."
+        )
+
+
 def run_gwet(
     study: ReliabilityStudy,
     *,
@@ -67,15 +79,7 @@ def run_gwet(
     ``"linear"``, ``"radical"``, ``"quadratic"``, ``"identity"``, ``"ratio"``,
     ``"bipolar"``, ``"circular"``, or a custom ``V x V`` weight matrix to override.
     """
-    if study._design in SINGLE_CONFIGURATION and len(study._configurations) > 1:
-        keys = [k for k in study._configurations[0] if k != "_configuration"]
-        raise DesignError(
-            f"design={study._design.value!r} cannot pool rows across the "
-            f"{len(study._configurations)} present "
-            f"configurations ({', '.join(keys)}: {preview(study._configurations)}), and "
-            f"{study._design.value} is measured on one. Compare them with "
-            "study.compare(a=..., b=...), or filter the ratings to one configuration."
-        )
+    _require_single_configuration(study, "gwet")
     base = study._value_idx >= 0
     reference = study._compute(study._unit_codes[base], study._value_idx[base], study._values)
     w_name, w_mat = resolve_gwet_weights(
@@ -250,15 +254,7 @@ def run_kappa(
     exactly two coders and evaluates Cohen's (1960/1968) kappa. Agreement weights
     are resolved in the same way as :meth:`gwet`.
     """
-    if study._design in SINGLE_CONFIGURATION and len(study._configurations) > 1:
-        keys = [k for k in study._configurations[0] if k != "_configuration"]
-        raise DesignError(
-            f"design={study._design.value!r} cannot pool rows across the "
-            f"{len(study._configurations)} present "
-            f"configurations ({', '.join(keys)}: {preview(study._configurations)}), and "
-            f"{study._design.value} is measured on one. Compare them with "
-            "study.compare(a=..., b=...), or filter the ratings to one configuration."
-        )
+    _require_single_configuration(study, "kappa")
     n_coders = len(study._coder_names)
     base = study._value_idx >= 0
     reference = study._compute(study._unit_codes[base], study._value_idx[base], study._values)
@@ -446,15 +442,7 @@ def run_icc(
     when every unit is rated by all coders. Set ``complete_case=True`` to restrict
     to units rated by all coders.
     """
-    if study._design in SINGLE_CONFIGURATION and len(study._configurations) > 1:
-        keys = [k for k in study._configurations[0] if k != "_configuration"]
-        raise DesignError(
-            f"design={study._design.value!r} cannot pool rows across the "
-            f"{len(study._configurations)} present "
-            f"configurations ({', '.join(keys)}: {preview(study._configurations)}), and "
-            f"{study._design.value} is measured on one. Compare them with "
-            "study.compare(a=..., b=...), or filter the ratings to one configuration."
-        )
+    _require_single_configuration(study, "icc")
     num_domain = _validate_numeric_domain(study._values)
     n_coders = len(study._coder_names)
     base = study._value_idx >= 0
@@ -614,15 +602,7 @@ def run_g_theory(
     complete_case: bool = False,
 ) -> GTheoryResult:
     """Compute G-study variance components and D-study projections across rater counts ``k``."""
-    if study._design in SINGLE_CONFIGURATION and len(study._configurations) > 1:
-        keys = [k for k in study._configurations[0] if k != "_configuration"]
-        raise DesignError(
-            f"design={study._design.value!r} cannot pool rows across the "
-            f"{len(study._configurations)} present "
-            f"configurations ({', '.join(keys)}: {preview(study._configurations)}), and "
-            f"{study._design.value} is measured on one. Compare them with "
-            "study.compare(a=..., b=...), or filter the ratings to one configuration."
-        )
+    _require_single_configuration(study, "g_theory")
     num_domain = _validate_numeric_domain(study._values)
     n_coders = len(study._coder_names)
     if k is None:

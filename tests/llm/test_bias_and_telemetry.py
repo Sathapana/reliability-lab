@@ -435,7 +435,9 @@ def test_self_enhancement_pointwise_and_pairwise() -> None:
     se_pw = res_pw.diagnostics["self_enhancement"]
     assert se_pw.values["mode"] == "pairwise"
     assert se_pw.values["own_family_win_share"] == pytest.approx(0.9)
-    assert se_pw.values["wilson_low"] > 0.7
+    # 18/20 order-consistent units: unit-clustered Wilson lower bound is ~0.693
+    # (standard 20-unit Wilson is 0.699; old pooled i.i.d. Wilson(36, 40) inflated n to 40).
+    assert se_pw.values["wilson_low"] > 0.65
     assert se_pw.values["consistent_own_family_win_share"] == pytest.approx(0.9)
 
 

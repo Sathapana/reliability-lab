@@ -17,6 +17,7 @@ import importlib.util
 import json
 import math
 import os
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,8 +38,9 @@ from reliability_lab._io import (
 )
 from reliability_lab._sample import StudySample
 from reliability_lab.alpha import Distance
-from reliability_lab.exceptions import BootstrapWarning, DesignError
+from reliability_lab.exceptions import BootstrapWarning, DesignError, ReliabilityWarning
 from reliability_lab.inference import (
+    BATCH_FLOATS,
     METHODS,
     ON_UNDEFINED,
     UNITS_NOTE,
@@ -91,13 +93,31 @@ def _categ_vec(values: Sequence[Any]) -> FloatArray:
     return np.arange(1, len(values) + 1, dtype=float)
 
 
-def gwet_weight_matrix(name: str, values: Sequence[Any]) -> FloatArray:
-    """Build a q x q Gwet agreement weight matrix W in [0, 1] with unit diagonal."""
+def gwet_weight_matrix(
+    name: str,
+    values: Sequence[Any],
+    period: float | None = None,
+) -> FloatArray:
+    """Build a q x q Gwet agreement weight matrix W in [0, 1] with unit diagonal.
+
+    For ``name="circular"``, ``period`` sets the circular circumference (defaulting
+    to ``max(values) - min(values) + 1.0``).
+    """
     if name not in GWET_WEIGHT_NAMES:
         raise DesignError(
             f"unknown Gwet weights {name!r}; choose from {list(GWET_WEIGHT_NAMES)} or pass a "
             "q x q matrix"
         )
+    if period is not None:
+        if name != "circular":
+            raise DesignError("period is only supported for weights='circular'")
+        if (
+            isinstance(period, bool)
+            or not isinstance(period, (int, float, np.number))
+            or not math.isfinite(float(period))
+            or float(period) <= 0.0
+        ):
+            raise DesignError(f"circular period must be a positive finite number, got {period!r}")
     q = len(values)
     if q <= 1:
         return np.ones((q, q), dtype=float)
@@ -135,7 +155,7 @@ def gwet_weight_matrix(name: str, values: Sequence[Any]) -> FloatArray:
         den = ((xmax - xmin) / (xmax + xmin)) ** 2
         return np.asarray(1.0 - num / den, dtype=float)
     if name == "circular":
-        u_period = xmax - xmin + 1.0
+        u_period = float(period) if period is not None else xmax - xmin + 1.0
         raw = np.sin(math.pi * diff / u_period) ** 2
         max_val = float(np.max(raw))
         return np.eye(q, dtype=float) if max_val == 0.0 else 1.0 - raw / max_val
@@ -370,12 +390,24 @@ def compute_gwet(
     ac_ivec_x = ac_ivec - 2.0 * (1.0 - ac) * (pe_ivec - pe) / (1.0 - pe)
     var_ac = float(np.sum((ac_ivec_x - ac) ** 2) / (n * (n - 1.0)))
     se = math.sqrt(max(0.0, var_ac))
-    se_eff = 1e-15 if se == 0.0 else se
-    z = float(ac / se_eff)
-    p_value = float(2.0 * (1.0 - stats.t.cdf(abs(z), df=n - 1)))
-    lcb, ucb = stats.t.interval(confidence, df=n - 1, loc=ac, scale=se_eff)
-    low = float(lcb)
-    high = float(min(1.0, float(ucb)))
+    if se == 0.0:
+        z = np.nan
+        p_value = np.nan
+        low = np.nan
+        high = np.nan
+        warnings.warn(
+            f"Gwet's {coeff_name} linearized standard error is zero (boundary degeneracy); "
+            "analytical z, p-value, and confidence interval are set to NaN. Use .bootstrap() "
+            "for uncertainty intervals.",
+            ReliabilityWarning,
+            stacklevel=2,
+        )
+    else:
+        z = float(ac / se)
+        p_value = float(2.0 * stats.t.sf(abs(z), df=n - 1))
+        lcb, ucb = stats.t.interval(confidence, df=n - 1, loc=ac, scale=se)
+        low = float(lcb)
+        high = float(min(1.0, float(ucb)))
 
     return GwetComputation(
         coefficient_name=coeff_name,
@@ -397,6 +429,234 @@ def compute_gwet(
     )
 
 
+def _cluster_pair_matrix(
+    agree_all: FloatArray,
+    ri_all: FloatArray,
+    cluster_of_unit: IntArray,
+    n_clusters: int,
+) -> FloatArray:
+    """Aggregate per-unit pair-proportion matrices P_u[k, l] to shape (n_clusters, q*q)."""
+    q = agree_all.shape[1]
+    q2 = q * q
+    c_pair = np.zeros((n_clusters, q2), dtype=float)
+    mask2 = np.flatnonzero(ri_all >= 2.0)
+    if mask2.size == 0:
+        return c_pair
+    diag = np.arange(q)
+    u_batch = max(1, BATCH_FLOATS // max(q2, 1))
+    for start in range(0, len(mask2), u_batch):
+        idx = mask2[start : start + u_batch]
+        a_sub = agree_all[idx]
+        r_sub = ri_all[idx]
+        p_sub = a_sub[:, :, None] * a_sub[:, None, :]
+        p_sub[:, diag, diag] -= a_sub
+        p_sub /= (r_sub * (r_sub - 1.0))[:, None, None]
+        p_flat = p_sub.reshape(len(idx), q2)
+        ind_sub = sparse.csr_array(
+            (np.ones(len(idx), dtype=float), (cluster_of_unit[idx], np.arange(len(idx)))),
+            shape=(n_clusters, len(idx)),
+        )
+        c_pair += np.asarray(ind_sub @ p_flat, dtype=float)
+    return c_pair
+
+
+def _gwet_cluster_stats(
+    agree_all: FloatArray,
+    ri_all: FloatArray,
+    cluster_of_unit: IntArray,
+    n_clusters: int,
+    w_mat: FloatArray,
+    dynamic_ordinal: bool,
+) -> tuple[
+    FloatArray, FloatArray, FloatArray, FloatArray | None, FloatArray | None, FloatArray | None
+]:
+    """Aggregate per-unit Gwet sufficient statistics to cluster level."""
+    n_units = len(ri_all)
+    ind = sparse.csr_array(
+        (np.ones(n_units, dtype=float), (cluster_of_unit, np.arange(n_units))),
+        shape=(n_clusters, n_units),
+    )
+    active = (ri_all >= 1).astype(float)
+    pairable = (ri_all >= 2).astype(float)
+    prop_unit = np.zeros_like(agree_all)
+    mask1 = ri_all >= 1
+    prop_unit[mask1] = agree_all[mask1] / ri_all[mask1, None]
+
+    c_active = np.asarray(ind @ active, dtype=float)
+    c_pairable = np.asarray(ind @ pairable, dtype=float)
+    c_prop = np.asarray(ind @ prop_unit, dtype=float)
+
+    if not dynamic_ordinal:
+        agree_w = agree_all @ w_mat.T
+        sum_q = (agree_all * (agree_w - 1.0)).sum(axis=1)
+        pa_unit = np.zeros(n_units, dtype=float)
+        mask2 = ri_all >= 2
+        pa_unit[mask2] = sum_q[mask2] / (ri_all[mask2] * (ri_all[mask2] - 1.0))
+        c_pa = np.asarray(ind @ pa_unit, dtype=float)
+        return c_active, c_pairable, c_prop, c_pa, None, None
+
+    pairable_agree = np.where(pairable[:, None] > 0.0, agree_all, 0.0)
+    c_marg = np.asarray(ind @ pairable_agree, dtype=float)
+    c_pair = _cluster_pair_matrix(agree_all, ri_all, cluster_of_unit, n_clusters)
+    return c_active, c_pairable, c_prop, None, c_marg, c_pair
+
+
+def _gwet_static_from_stats(
+    n_active: FloatArray,
+    n2more: FloatArray,
+    sum_prop: FloatArray,
+    sum_pa: FloatArray,
+    w_sum: float,
+    q: int,
+) -> FloatArray:
+    """Evaluate static-weight Gwet AC1/AC2 from replicate sufficient statistics."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        pi_mat = np.where(n_active[:, None] > 0.0, sum_prop / n_active[:, None], np.nan)
+        pa = np.where(n2more > 0.0, sum_pa / n2more, np.nan)
+        pe = w_sum * np.sum(pi_mat * (1.0 - pi_mat), axis=1) / (q * (q - 1.0))
+        denom = 1.0 - pe
+        out = np.where((n2more > 0.0) & (np.abs(denom) > 1e-15), (pa - pe) / denom, np.nan)
+    return np.asarray(out, dtype=float)
+
+
+def _gwet_dynamic_from_stats(
+    n_active: FloatArray,
+    n2more: FloatArray,
+    sum_prop: FloatArray,
+    marg_b: FloatArray,
+    pair_b: FloatArray,
+    distance: Distance,
+    values: Sequence[Any],
+    q: int,
+) -> FloatArray:
+    """Evaluate marginal-dependent Gwet AC2 from replicate sufficient statistics."""
+    m_count = len(n_active)
+    out = np.full(m_count, np.nan, dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        pi_mat = np.where(n_active[:, None] > 0.0, sum_prop / n_active[:, None], np.nan)
+    for b in range(m_count):
+        if n2more[b] <= 0.0 or n_active[b] <= 0.0:
+            continue
+        d2 = distance.matrix(values, marg_b[b])
+        max_d2 = float(np.max(d2)) if d2.size else 0.0
+        wb_mat = np.eye(q, dtype=float) if max_d2 == 0.0 else 1.0 - d2 / max_d2
+        pa_val = float(pair_b[b] @ wb_mat.ravel()) / float(n2more[b])
+        w_sum = float(wb_mat.sum())
+        pe_val = float(w_sum * np.sum(pi_mat[b] * (1.0 - pi_mat[b])) / (q * (q - 1.0)))
+        if abs(1.0 - pe_val) > 1e-15:
+            out[b] = (pa_val - pe_val) / (1.0 - pe_val)
+    return out
+
+
+def _replicate_gwet_from_clusters(
+    c_active: FloatArray,
+    c_pairable: FloatArray,
+    c_prop: FloatArray,
+    c_pa: FloatArray | None,
+    c_marg: FloatArray | None,
+    c_pair: FloatArray | None,
+    weights: npt.ArrayLike,
+    w_sum: float,
+    distance: Distance | None,
+    values: Sequence[Any],
+    dynamic_ordinal: bool,
+) -> FloatArray:
+    """Chunked bootstrap evaluation of Gwet AC1/AC2 from cluster sufficient statistics."""
+    w_clusters = np.atleast_2d(np.asarray(weights))
+    b_count, n_clusters = w_clusters.shape
+    q = c_prop.shape[1]
+    if q < 2:
+        return np.full(b_count, np.nan, dtype=float)
+    out = np.empty(b_count, dtype=float)
+    if not dynamic_ordinal:
+        assert c_pa is not None
+        batch = max(1, BATCH_FLOATS // max(n_clusters, q, 1))
+        for start in range(0, b_count, batch):
+            wb = np.asarray(w_clusters[start : start + batch], dtype=float)
+            out[start : start + len(wb)] = _gwet_static_from_stats(
+                wb @ c_active,
+                wb @ c_pairable,
+                wb @ c_prop,
+                wb @ c_pa,
+                w_sum,
+                q,
+            )
+        return out
+
+    assert distance is not None and c_marg is not None and c_pair is not None
+    batch = max(1, BATCH_FLOATS // max(n_clusters, q * q, 1))
+    for start in range(0, b_count, batch):
+        wb = np.asarray(w_clusters[start : start + batch], dtype=float)
+        out[start : start + len(wb)] = _gwet_dynamic_from_stats(
+            wb @ c_active,
+            wb @ c_pairable,
+            wb @ c_prop,
+            wb @ c_marg,
+            wb @ c_pair,
+            distance,
+            values,
+            q,
+        )
+    return out
+
+
+def _jackknife_gwet_from_clusters(
+    c_active: FloatArray,
+    c_pairable: FloatArray,
+    c_prop: FloatArray,
+    c_pa: FloatArray | None,
+    c_marg: FloatArray | None,
+    c_pair: FloatArray | None,
+    w_sum: float,
+    distance: Distance | None,
+    values: Sequence[Any],
+    dynamic_ordinal: bool,
+) -> FloatArray:
+    """Closed-form O(N_clusters) leave-one-cluster-out jackknife for Gwet AC1/AC2."""
+    n_clusters = len(c_active)
+    q = c_prop.shape[1]
+    if q < 2:
+        return np.full(n_clusters, np.nan, dtype=float)
+    tot_active = float(c_active.sum())
+    tot_pairable = float(c_pairable.sum())
+    tot_prop = c_prop.sum(axis=0)
+    out = np.empty(n_clusters, dtype=float)
+
+    if not dynamic_ordinal:
+        assert c_pa is not None
+        tot_pa = float(c_pa.sum())
+        batch = max(1, BATCH_FLOATS // max(q, 1))
+        for start in range(0, n_clusters, batch):
+            end = min(start + batch, n_clusters)
+            out[start:end] = _gwet_static_from_stats(
+                tot_active - c_active[start:end],
+                tot_pairable - c_pairable[start:end],
+                tot_prop[None, :] - c_prop[start:end],
+                tot_pa - c_pa[start:end],
+                w_sum,
+                q,
+            )
+        return out
+
+    assert distance is not None and c_marg is not None and c_pair is not None
+    tot_marg = c_marg.sum(axis=0)
+    tot_pair = c_pair.sum(axis=0)
+    batch = max(1, BATCH_FLOATS // max(q * q, 1))
+    for start in range(0, n_clusters, batch):
+        end = min(start + batch, n_clusters)
+        out[start:end] = _gwet_dynamic_from_stats(
+            tot_active - c_active[start:end],
+            tot_pairable - c_pairable[start:end],
+            tot_prop[None, :] - c_prop[start:end],
+            tot_marg[None, :] - c_marg[start:end],
+            tot_pair[None, :] - c_pair[start:end],
+            distance,
+            values,
+            q,
+        )
+    return out
+
+
 def _replicate_gwet(
     agree_all: FloatArray,
     ri_all: FloatArray,
@@ -408,64 +668,27 @@ def _replicate_gwet(
     values: Sequence[Any],
     dynamic_ordinal: bool,
 ) -> FloatArray:
-    """Vectorized Gwet AC1/AC2 across bootstrap cluster weight vectors."""
-    w_clusters = np.atleast_2d(np.asarray(weights, dtype=float))
-    unit_w = w_clusters[:, cluster_of_unit]  # (B, U)
+    """Vectorized chunked Gwet AC1/AC2 across bootstrap cluster weight vectors."""
+    w_clusters = np.atleast_2d(np.asarray(weights))
     q = agree_all.shape[1]
     if q < 2:
-        return np.full(len(w_clusters), np.nan)
-
-    active = (ri_all >= 1).astype(float)
-    pairable = (ri_all >= 2).astype(float)
-
-    n_active = unit_w @ active  # (B,)
-    n2more = unit_w @ pairable  # (B,)
-
-    prop_unit = np.zeros_like(agree_all)
-    mask1 = ri_all >= 1
-    prop_unit[mask1] = agree_all[mask1] / ri_all[mask1, None]
-    sum_prop = unit_w @ prop_unit  # (B, q)
-
-    with np.errstate(divide="ignore", invalid="ignore"):
-        pi_mat = np.where(n_active[:, None] > 0, sum_prop / n_active[:, None], np.nan)
-
-    if not dynamic_ordinal:
-        agree_w = agree_all @ w_mat.T
-        sum_q = (agree_all * (agree_w - 1.0)).sum(axis=1)
-        pa_unit = np.zeros(len(ri_all), dtype=float)
-        mask2 = ri_all >= 2
-        pa_unit[mask2] = sum_q[mask2] / (ri_all[mask2] * (ri_all[mask2] - 1.0))
-        sum_pa = unit_w @ pa_unit
-        w_sum = float(w_mat.sum())
-        with np.errstate(divide="ignore", invalid="ignore"):
-            pa = np.where(n2more > 0, sum_pa / n2more, np.nan)
-            pe = w_sum * np.sum(pi_mat * (1.0 - pi_mat), axis=1) / (q * (q - 1.0))
-            denom = 1.0 - pe
-            out = np.where((n2more > 0) & (np.abs(denom) > 1e-15), (pa - pe) / denom, np.nan)
-        return np.asarray(out, dtype=float)
-
-    # Dynamic marginal-dependent distance (e.g. study ordinal distance with weights=None)
-    assert distance is not None
-    pairable_agree = np.where(pairable[:, None] > 0, agree_all, 0.0)
-    marginals_b = unit_w @ pairable_agree  # (B, q)
-    out = np.full(len(w_clusters), np.nan, dtype=float)
-    mask2 = ri_all >= 2
-    denom_u = np.where(mask2, ri_all * (ri_all - 1.0), 1.0)
-    for b in range(len(w_clusters)):
-        if n2more[b] <= 0 or n_active[b] <= 0:
-            continue
-        d2 = distance.matrix(values, marginals_b[b])
-        max_d2 = float(np.max(d2)) if d2.size else 0.0
-        wb_mat = np.eye(q, dtype=float) if max_d2 == 0.0 else 1.0 - d2 / max_d2
-        agree_w = agree_all @ wb_mat.T
-        sum_q = (agree_all * (agree_w - 1.0)).sum(axis=1)
-        pa_u = np.where(mask2, sum_q / denom_u, 0.0)
-        pa_val = float((unit_w[b] @ pa_u) / n2more[b])
-        w_sum = float(wb_mat.sum())
-        pe_val = float(w_sum * np.sum(pi_mat[b] * (1.0 - pi_mat[b])) / (q * (q - 1.0)))
-        if abs(1.0 - pe_val) > 1e-15:
-            out[b] = (pa_val - pe_val) / (1.0 - pe_val)
-    return out
+        return np.full(len(w_clusters), np.nan, dtype=float)
+    c_active, c_pairable, c_prop, c_pa, c_marg, c_pair = _gwet_cluster_stats(
+        agree_all, ri_all, cluster_of_unit, n_clusters, w_mat, dynamic_ordinal
+    )
+    return _replicate_gwet_from_clusters(
+        c_active,
+        c_pairable,
+        c_prop,
+        c_pa,
+        c_marg,
+        c_pair,
+        w_clusters,
+        float(w_mat.sum()),
+        distance,
+        values,
+        dynamic_ordinal,
+    )
 
 
 @dataclass(frozen=True, eq=False)
@@ -540,8 +763,8 @@ class GwetResult:
     values: tuple[Any, ...]
     coders: tuple[str, ...]
     missing_policies: tuple[str, ...]
-    abstain_as: str
-    inapplicable_as: str
+    abstain_as: Any
+    inapplicable_as: Any
     estimates: Mapping[str, GwetEstimate]
     coverage: Coverage
     warnings: tuple[RecordedWarning, ...]
@@ -627,51 +850,69 @@ class GwetResult:
             ).toarray()
             ri_all = agree_all.sum(axis=1)
             w_mat = est.weights_matrix.to_numpy(dtype=float)
+            w_sum = float(w_mat.sum())
             dyn_ord = self._weights_spec is None and sample.distance.depends_on_marginals
 
-            distribution = _replicate_gwet(
-                agree_all=agree_all,
-                ri_all=ri_all,
-                cluster_of_unit=plan.cluster_of_unit,
-                n_clusters=n_clusters,
-                weights=weights,
-                w_mat=w_mat,
-                distance=sample.distance,
-                values=inp.values,
-                dynamic_ordinal=dyn_ord,
+            c_active, c_pairable, c_prop, c_pa, c_marg, c_pair = _gwet_cluster_stats(
+                agree_all, ri_all, plan.cluster_of_unit, n_clusters, w_mat, dyn_ord
+            )
+            distribution = _replicate_gwet_from_clusters(
+                c_active,
+                c_pairable,
+                c_prop,
+                c_pa,
+                c_marg,
+                c_pair,
+                weights,
+                w_sum,
+                sample.distance,
+                inp.values,
+                dyn_ord,
             )
             if method == "percentile":
                 intervals[name] = percentile_interval(
                     name, est.ac, distribution, confidence, alpha_min
                 )
             else:
-                ones_w = np.ones((1, n_clusters), dtype=float)
-                theta_hat = float(
-                    _replicate_gwet(
-                        agree_all=agree_all,
-                        ri_all=ri_all,
-                        cluster_of_unit=plan.cluster_of_unit,
-                        n_clusters=n_clusters,
-                        weights=ones_w,
-                        w_mat=w_mat,
-                        distance=sample.distance,
-                        values=inp.values,
-                        dynamic_ordinal=dyn_ord,
-                    )[0]
-                )
-                jack_weights = np.ones((n_clusters, n_clusters), dtype=float) - np.eye(
-                    n_clusters, dtype=float
-                )
-                jackknife = _replicate_gwet(
-                    agree_all=agree_all,
-                    ri_all=ri_all,
-                    cluster_of_unit=plan.cluster_of_unit,
-                    n_clusters=n_clusters,
-                    weights=jack_weights,
-                    w_mat=w_mat,
-                    distance=sample.distance,
-                    values=inp.values,
-                    dynamic_ordinal=dyn_ord,
+                if q < 2:
+                    theta_hat = np.nan
+                elif not dyn_ord:
+                    assert c_pa is not None
+                    theta_hat = float(
+                        _gwet_static_from_stats(
+                            np.array([float(c_active.sum())]),
+                            np.array([float(c_pairable.sum())]),
+                            c_prop.sum(axis=0, keepdims=True),
+                            np.array([float(c_pa.sum())]),
+                            w_sum,
+                            q,
+                        )[0]
+                    )
+                else:
+                    assert c_marg is not None and c_pair is not None
+                    theta_hat = float(
+                        _gwet_dynamic_from_stats(
+                            np.array([float(c_active.sum())]),
+                            np.array([float(c_pairable.sum())]),
+                            c_prop.sum(axis=0, keepdims=True),
+                            c_marg.sum(axis=0, keepdims=True),
+                            c_pair.sum(axis=0, keepdims=True),
+                            sample.distance,
+                            inp.values,
+                            q,
+                        )[0]
+                    )
+                jackknife = _jackknife_gwet_from_clusters(
+                    c_active,
+                    c_pairable,
+                    c_prop,
+                    c_pa,
+                    c_marg,
+                    c_pair,
+                    w_sum,
+                    sample.distance,
+                    inp.values,
+                    dyn_ord,
                 )
                 interval = bca_interval(
                     name, est.ac, distribution, theta_hat, jackknife, confidence, alpha_min
@@ -762,7 +1003,7 @@ class GwetResult:
             {
                 "design": self.design,
                 "weights": self.weights_name,
-                "coders": len(self.coders),
+                "coders": self.coverage.n_coders,
                 "units": self.coverage.n_units,
             },
             self.to_frame(),

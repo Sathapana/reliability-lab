@@ -145,17 +145,35 @@ def order_swap(coded: CodedRatings, orders: Mapping[Any, tuple[str, ...]]) -> Di
         differ += int((a != b).sum())
         reversed_ += int(((a != b) & decisive_code[a] & decisive_code[b]).sum())
 
+    n_units = m.shape[0]
+    unit_decisive = np.zeros(n_units, dtype=np.intp)
+    unit_wins = np.zeros(n_units, dtype=np.intp)
     rows = []
     for k, name in enumerate(names):
         column = m[:, k]
-        observed = column[column >= 0]
-        decisive = observed[decisive_code[observed]]
+        obs_mask = column >= 0
+        dec_mask = np.zeros(n_units, dtype=bool)
+        dec_mask[obs_mask] = decisive_code[column[obs_mask]]
         first = orders[name][0]
-        wins = int((labels[decisive] == first).sum())
-        rows.append(_bias_row(name, ",".join(orders[name]), len(decisive), wins))
-    pooled = _bias_row(
-        "pooled", "", sum(r["decisive"] for r in rows), sum(r["first_wins"] for r in rows)
-    )
+        win_mask = np.zeros(n_units, dtype=bool)
+        win_mask[dec_mask] = labels[column[dec_mask]] == first
+        unit_decisive += dec_mask.astype(np.intp)
+        unit_wins += win_mask.astype(np.intp)
+        rows.append(
+            _bias_row(name, ",".join(orders[name]), int(dec_mask.sum()), int(win_mask.sum()))
+        )
+    pooled_dec = int(unit_decisive.sum())
+    pooled_wins = int(unit_wins.sum())
+    p_share, p_low, p_high = _clustered_wilson(unit_wins, unit_decisive, allow_deflation=True)
+    pooled = {
+        "coder": "pooled",
+        "candidate_order": "",
+        "decisive": pooled_dec,
+        "first_wins": pooled_wins,
+        "share": p_share,
+        "wilson_low": p_low,
+        "wilson_high": p_high,
+    }
     table = pd.DataFrame([*rows, pooled])
     return Diagnostic(
         "order_swap",
@@ -173,7 +191,8 @@ def order_swap(coded: CodedRatings, orders: Mapping[Any, tuple[str, ...]]) -> Di
             "Units are compared across conditions with different candidate orders. A reversal "
             "is a different winning candidate; a disagreement also counts changes to or from "
             "a non-candidate label such as a tie.",
-            "P(first shown wins) is over decisive judgments, with a 95% Wilson interval; 0.5 "
+            "P(first shown wins) is over decisive judgments, with a unit-clustered 95% Wilson "
+            "interval accounting for paired counterbalanced orders on the same unit; 0.5 "
             "means no position bias. Labels are taken to name the winning candidate, not its "
             "position.",
         ),
@@ -202,6 +221,62 @@ def wilson(successes: int, n: int, z: float = Z95) -> tuple[float, float, float]
     centre = (p + z * z / (2 * n)) / denom
     half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
     return p, centre - half, centre + half
+
+
+def _wilson_neff(p: float, n_eff: float, z: float = Z95) -> tuple[float, float, float]:
+    """Wilson score interval for proportion ``p`` at effective sample size ``n_eff``."""
+    if not math.isfinite(p) or not math.isfinite(n_eff) or n_eff <= 0.0:
+        return math.nan, math.nan, math.nan
+    z2 = z * z
+    denom = 1.0 + z2 / n_eff
+    centre = (p + z2 / (2.0 * n_eff)) / denom
+    half = z * math.sqrt(max(0.0, p * (1.0 - p) / n_eff + z2 / (4.0 * n_eff * n_eff))) / denom
+    return p, max(0.0, centre - half), min(1.0, centre + half)
+
+
+def _clustered_wilson(
+    unit_wins: npt.NDArray[np.intp],
+    unit_decisive: npt.NDArray[np.intp],
+    *,
+    allow_deflation: bool = False,
+    z: float = Z95,
+) -> tuple[float, float, float]:
+    """Unit-clustered Rao-Scott Wilson score interval for a pooled proportion.
+
+    Reduces identically to :func:`wilson` when every active unit has at most one
+    decisive observation. With ``allow_deflation=False`` (default), the design effect
+    is clamped to ``>= 1.0``; with ``allow_deflation=True`` (paired order-swap),
+    negative within-unit correlation from counterbalanced orders is preserved.
+    """
+    active = unit_decisive > 0
+    g = int(active.sum())
+    if g == 0:
+        return math.nan, math.nan, math.nan
+    total_n = int(unit_decisive[active].sum())
+    total_y = int(unit_wins[active].sum())
+    if bool((unit_decisive[active] == 1).all()):
+        return wilson(total_y, total_n, z=z)
+
+    y = unit_wins[active].astype(np.float64)
+    n = unit_decisive[active].astype(np.float64)
+    p = total_y / total_n
+    if g == 1 or p <= 0.0 or p >= 1.0:
+        n_kish = float(total_n * total_n) / float(np.sum(n * n))
+        return _wilson_neff(p, n_kish, z=z)
+
+    resid = y - p * n
+    var_cluster = (g / (g - 1.0)) * float(np.sum(resid * resid)) / float(total_n * total_n)
+    var_iid = p * (1.0 - p) / float(total_n)
+    if allow_deflation:
+        if var_cluster <= 0.0:
+            return p, p, p
+        deff = var_cluster / var_iid
+    else:
+        deff = max(1.0, var_cluster / var_iid)
+    n_eff = float(total_n) / deff
+    if not math.isfinite(n_eff):
+        return p, p, p
+    return _wilson_neff(p, n_eff, z=z)
 
 
 def family_alpha(
@@ -395,9 +470,10 @@ def length_bias(
         diff_len = len_a - len_b
         has_len = np.isfinite(diff_len)
 
+        n_units = len(unit_labels)
+        unit_decisive = np.zeros(n_units, dtype=np.intp)
+        unit_wins = np.zeros(n_units, dtype=np.intp)
         rows = []
-        total_decisive_diff = 0
-        total_longer_wins = 0
         for k, name in enumerate(names):
             obs = (m[:, k] >= 0) & has_len
             r, p = _spearman_safe(diff_len[obs], pref[m[obs, k]])
@@ -405,10 +481,11 @@ def length_bias(
             n_dec = int(dec.sum())
             longer_is_a = diff_len[dec] > 0.0
             picked_a = pref[m[dec, k]] > 0.0
-            wins = int((longer_is_a == picked_a).sum())
+            win_on_dec = longer_is_a == picked_a
+            wins = int(win_on_dec.sum())
+            unit_decisive[dec] += 1
+            unit_wins[np.flatnonzero(dec)[win_on_dec]] += 1
             share, low, high = wilson(wins, n_dec)
-            total_decisive_diff += n_dec
-            total_longer_wins += wins
             rows.append(
                 {
                     "coder": name,
@@ -429,7 +506,10 @@ def length_bias(
         unit_sums = np.where(rated_mask, pref[np.maximum(m, 0)], 0.0).sum(axis=1)
         mean_pref = np.where(counts > 0, unit_sums / np.maximum(counts, 1), math.nan)
         pooled_r, pooled_p = _spearman_safe(diff_len[valid_u], mean_pref[valid_u])
-        pooled_share, pooled_low, pooled_high = wilson(total_longer_wins, total_decisive_diff)
+        total_decisive_diff = int(unit_decisive.sum())
+        pooled_share, pooled_low, pooled_high = _clustered_wilson(
+            unit_wins, unit_decisive, allow_deflation=False
+        )
 
         diag_values: dict[str, Any] = {
             "mode": "pairwise",
@@ -581,8 +661,8 @@ def self_enhancement(
         fam_a = aligned["output_family_a"].tolist()
         fam_b = aligned["output_family_b"].tolist()
         rows = []
-        total_dec = 0
-        total_own = 0
+        unit_decisive = np.zeros(len(unit_labels), dtype=np.intp)
+        unit_wins = np.zeros(len(unit_labels), dtype=np.intp)
         for k, name in enumerate(names):
             judge_fam = families.get(name)
             if _is_missing(judge_fam):
@@ -598,15 +678,17 @@ def self_enhancement(
                 code = int(m[u_idx, k])
                 if code in codes_a:
                     dec += 1
+                    unit_decisive[u_idx] += 1
                     if fa == judge_fam:
                         own += 1
+                        unit_wins[u_idx] += 1
                 elif code in codes_b:
                     dec += 1
+                    unit_decisive[u_idx] += 1
                     if fb == judge_fam:
                         own += 1
+                        unit_wins[u_idx] += 1
             share, low, high = wilson(own, dec)
-            total_dec += dec
-            total_own += own
             rows.append(
                 {
                     "coder": name,
@@ -620,7 +702,9 @@ def self_enhancement(
             )
         if not rows:
             return None
-        p_share, p_low, p_high = wilson(total_own, total_dec)
+        total_dec = int(unit_decisive.sum())
+        total_own = int(unit_wins.sum())
+        p_share, p_low, p_high = _clustered_wilson(unit_wins, unit_decisive, allow_deflation=False)
         diag_values: dict[str, Any] = {
             "mode": "pairwise",
             "decisive": total_dec,

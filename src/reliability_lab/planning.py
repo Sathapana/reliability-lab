@@ -27,7 +27,7 @@ from reliability_lab._io import (
 )
 from reliability_lab._sample import EstimateInput, StudySample
 from reliability_lab.alpha import Distance, per_unit_coincidences
-from reliability_lab.exceptions import DesignError, UndefinedAlphaError
+from reliability_lab.exceptions import DesignError
 from reliability_lab.inference import (
     METHODS,
     bca_interval,
@@ -883,9 +883,8 @@ def _eval_single(
                 inputs={"planning": est_input},
                 coder_names=coder_names,
             )
-            try:
-                pool = kalpha_pool(sample, "planning")
-            except UndefinedAlphaError:
+            pool = kalpha_pool(sample, "planning")
+            if pool.undefined_reason is not None:
                 n_undefined += 1
                 continue
             dist = kalpha_distribution(pool, boot_rng, n_resamples)

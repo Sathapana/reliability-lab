@@ -5,7 +5,7 @@ type: software
 authors:
   - family-names: "Chawananon"
     given-names: "Sathapana"
-version: "0.7.0"
+version: "0.7.1"
 license: BSD-3-Clause
 repository-code: "https://github.com/Sathapana/reliability-lab"
 url: "https://github.com/Sathapana/reliability-lab"
