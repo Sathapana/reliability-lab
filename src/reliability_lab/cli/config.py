@@ -15,9 +15,14 @@ import numpy as np
 import pandas as pd
 
 from reliability_lab.alpha import Distance, circular
-from reliability_lab.data import RatingFrame, _arrow_to_pandas, _import_pyarrow
+from reliability_lab.data import (
+    RatingFrame,
+    _arrow_to_pandas,
+    _import_pyarrow,
+    read_jsonl_records,
+)
 from reliability_lab.design import Design
-from reliability_lab.exceptions import CoderDependenceWarning, TraceWarning
+from reliability_lab.exceptions import CoderDependenceWarning, SchemaError, TraceWarning
 from reliability_lab.llm import TRACE_FIELDS, UNIT_FIELDS, TraceSidecar, UnitSidecar
 from reliability_lab.report import AlphaResult, BootstrapResult, ComparisonResult
 from reliability_lab.study import SELECTOR_FIELDS, MissingPolicy, ReliabilityStudy, Retries
@@ -31,6 +36,7 @@ STUDY_KEYS = frozenset(
         "values",
         "coders",
         "design",
+        "consensus",
         "missing_policies",
         "abstain_as",
         "inapplicable_as",
@@ -177,21 +183,28 @@ def _build_study(
     measurement = _resolve_cli_measurement(study_cfg, values_domain)
 
     # 5. Coders & Design
-    if "coders" not in study_cfg:
-        raise _CliError("[study].coders is required")
-    coders = study_cfg["coders"]
-    valid_coders = isinstance(coders, str) or (
-        isinstance(coders, list) and all(isinstance(x, str) for x in coders)
-    )
-    if not valid_coders:
-        raise _CliError("[study].coders must be a field name or list of field names")
-
     if "design" not in study_cfg:
         raise _CliError("[study].design is required")
     raw_design = study_cfg["design"]
     if not isinstance(raw_design, str):
         raise _CliError("[study].design must be a design string")
     design_val = _parse_design(raw_design)
+
+    if "coders" not in study_cfg:
+        if design_val is Design.HUMAN_LLM_ALIGNMENT:
+            coders: str | list[str] | None = None
+        else:
+            raise _CliError("[study].coders is required")
+    else:
+        raw_coders = study_cfg["coders"]
+        valid_coders = isinstance(raw_coders, str) or (
+            isinstance(raw_coders, list) and all(isinstance(x, str) for x in raw_coders)
+        )
+        if not valid_coders:
+            raise _CliError("[study].coders must be a field name or list of field names")
+        coders = raw_coders
+
+    consensus = study_cfg.get("consensus")
 
     # 6. Trace sidecar
     trace_sidecar: TraceSidecar | None = None
@@ -285,6 +298,7 @@ def _build_study(
         values=values_domain,
         coders=coders,
         design=design_val,
+        consensus=consensus,
         missing_policies=missing_policies,
         abstain_as=study_cfg.get("abstain_as"),
         inapplicable_as=study_cfg.get("inapplicable_as"),
@@ -383,8 +397,15 @@ def _read_table(path: Path) -> pd.DataFrame:
         _import_pyarrow("reading Parquet input")
         pq: Any = importlib.import_module("pyarrow.parquet")
         return _arrow_to_pandas(pq.read_table(path))
+    if suffix in (".jsonl", ".ndjson"):
+        try:
+            records = read_jsonl_records(path)
+        except SchemaError as exc:
+            raise _CliError(str(exc)) from exc
+        return pd.DataFrame.from_records(records)
     raise _CliError(
-        f"unsupported table extension {path.suffix!r} for {path}; expected .csv, .tsv, or .parquet"
+        f"unsupported table extension {path.suffix!r} for {path}; "
+        "expected .csv, .tsv, .parquet, .jsonl, or .ndjson"
     )
 
 

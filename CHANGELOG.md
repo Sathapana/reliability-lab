@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.0
+
+Human-LLM alignment (`design="human_llm_alignment"`), Simplicity & DX facade, Jupyter-first rich display, and zero-rebootstrap margin evaluation.
+
+- **Human-LLM Alignment (`design="human_llm_alignment"`, `alignment.py`, `design.py`, `study/_core.py`)**: Enabled mixed human and LLM panels without pooling human and LLM ratings (`alpha()`, `gwet()`, `kappa()`, `icc()`, and `g_theory()` refuse mixed alignment studies and point to `study.alignment()`). Added `AlignmentResult`, `AlignmentBootstrapResult`, `study.alignment()`, `rl.alignment(...)`, and optional `consensus=` declaration, reporting `human_alpha` (excluding consensus), `llm_alpha`, `human_pairwise`, `averaged_alignment` (`alpha_llm_human`, `alpha_human_human`, `alignment_gap`, `mean_shift`), `consensus_alignment`, and status-aware `confusion` tables across all missing-data policies, plus paired unit/group/stratified bootstrap (`percentile` and closed-form leave-one-cluster-out `bca`) with `non_inferiority`/`equivalence` verdicts and Holm/BH multiplicity adjustment.
+- **Simplicity & DX Facade (`facade.py`, `data.py`, `cli/`)**: Added progressive-disclosure top-level entry points `rl.evaluate(...)`, `rl.krippendorff_alpha(...)`, and `rl.alignment(...)` (without shadowing the `reliability_lab.alpha` submodule); added `RatingFrame.from_records(...)`, `RatingFrame.from_jsonl(...)`, dict/record support in `from_long`, and dict/2D `np.ndarray` support in `from_wide`; allowed `values="observed"` in Python `ReliabilityStudy` (matching `study.toml`); added `.jsonl`/`.ndjson` ingestion and `[study].consensus` in CLI config plus `reliability-lab init --design human_llm_alignment`.
+- **Rich Display, `.summary_frame()` & Zero-Rebootstrap `at_margin()` (`_display.py`, `report.py`, `inference.py`, `planning.py`, `metrics/`)**: Added concise single-line `__repr__` and HTML-escaped Jupyter `_repr_html_()` (with inline SVG interval bars) across all 11 Result classes; added `.summary_frame(bootstrap=None)` on `AlphaResult`, `GwetResult`, `KappaResult`, `ICCResult`, and `GTheoryResult`; added `ComparisonResult.at_margin(margin, *, test=None, adjust=None)` reusing stored bootstrap distributions and paired BCa jackknives for exact `percentile`/`bca` verdicts and p-values without re-bootstrapping (preserving `SCHEMA_VERSION = 1`).
+
 ## 0.7.1
 
 P0 statistical correctness, `O(U)` BCa memory scaling, and CLI/report hotfixes.

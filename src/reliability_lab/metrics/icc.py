@@ -31,6 +31,15 @@ import numpy.typing as npt
 import pandas as pd
 from scipy import sparse, stats
 
+from reliability_lab._display import (
+    dataframe_to_html,
+    fmt_badge_float,
+    html_kv_strip,
+    html_result_card,
+    html_section,
+    merge_bootstrap_summary,
+    short_repr,
+)
 from reliability_lab._io import (
     _arrow_safe,
     _fmt,
@@ -1232,6 +1241,69 @@ class ICCResult:
         """One row per estimate."""
         return pd.DataFrame([e.summary_row() for e in self.estimates.values()])
 
+    def summary_frame(self, bootstrap: BootstrapResult | None = None) -> pd.DataFrame:
+        """One row per estimate, optionally merged with bootstrap confidence intervals."""
+        base = self.to_frame()
+        if bootstrap is None:
+            return base
+        if not isinstance(bootstrap, BootstrapResult):
+            raise TypeError(f"bootstrap must be a BootstrapResult or None; got {type(bootstrap)!r}")
+        return merge_bootstrap_summary(base, bootstrap.to_frame())
+
+    def __repr__(self) -> str:
+        return short_repr(
+            "ICCResult",
+            [
+                ("code", self.code),
+                ("design", self.design),
+                ("icc", self.icc),
+                ("units", self.coverage.n_units),
+                ("coders", self.coverage.n_coders),
+            ],
+        )
+
+    def _repr_html_(self) -> str:
+        df = self.to_frame()
+        cols = [
+            c
+            for c in ("estimate", "icc", "low", "high", "f_value", "df1", "df2", "p_value")
+            if c in df.columns
+        ]
+        if any(not e.defined for e in self.estimates.values()) and "undefined_reason" in df.columns:
+            cols.append("undefined_reason")
+        extra_html = ""
+        vc = self.variance_components
+        if vc is not None:
+            extra_html = html_kv_strip(
+                "Variance components (as_missing)",
+                [
+                    ("unit", f"{fmt_badge_float(vc.sigma2_unit)} ({vc.share_unit:.1%})"),
+                    ("coder", f"{fmt_badge_float(vc.sigma2_coder)} ({vc.share_coder:.1%})"),
+                    (
+                        "residual",
+                        f"{fmt_badge_float(vc.sigma2_residual)} ({vc.share_residual:.1%})",
+                    ),
+                    ("E_rho2", fmt_badge_float(vc.e_rho2)),
+                    ("Phi", fmt_badge_float(vc.phi)),
+                ],
+            )
+        return html_result_card(
+            title=self.code,
+            subtitle=(
+                f"model: {self.model} · {self.agreement} · {self.unit} · design: {self.design}"
+            ),
+            badges=[
+                (self.code, fmt_badge_float(self.icc)),
+                ("model", self.model),
+                ("units", str(self.coverage.n_units)),
+                ("coders", str(self.coverage.n_coders)),
+            ],
+            table_html=dataframe_to_html(df[cols]),
+            extra_html=extra_html,
+            warnings=self.warnings,
+            notes=self.notes,
+        )
+
     def tables(self) -> dict[str, pd.DataFrame]:
         """Tidy tables: ``estimates`` and ``coverage``."""
         return {
@@ -1675,6 +1747,68 @@ class GTheoryResult:
     def to_frame(self) -> pd.DataFrame:
         """One row per estimate (G-study variance components and coefficients)."""
         return pd.DataFrame([e.summary_row() for e in self.estimates.values()])
+
+    def summary_frame(self, bootstrap: BootstrapResult | None = None) -> pd.DataFrame:
+        """One row per estimate, optionally merged with bootstrap confidence intervals."""
+        base = self.to_frame()
+        if bootstrap is None:
+            return base
+        if not isinstance(bootstrap, BootstrapResult):
+            raise TypeError(f"bootstrap must be a BootstrapResult or None; got {type(bootstrap)!r}")
+        return merge_bootstrap_summary(base, bootstrap.to_frame())
+
+    def __repr__(self) -> str:
+        return short_repr(
+            "GTheoryResult",
+            [
+                ("design", self.design),
+                ("e_rho2", self.e_rho2),
+                ("phi", self.phi),
+                ("units", self.coverage.n_units),
+                ("coders", self.coverage.n_coders),
+            ],
+        )
+
+    def _repr_html_(self) -> str:
+        df = self.to_frame()
+        cols = [
+            c
+            for c in (
+                "estimate",
+                "sigma2_unit",
+                "sigma2_coder",
+                "sigma2_residual",
+                "share_unit",
+                "share_coder",
+                "share_residual",
+                "k_effective",
+                "e_rho2",
+                "phi",
+            )
+            if c in df.columns
+        ]
+        if any(not e.defined for e in self.estimates.values()) and "undefined_reason" in df.columns:
+            cols.append("undefined_reason")
+        extra_html = ""
+        if not self.d_study.empty:
+            extra_html = html_section(
+                "D-Study projections",
+                dataframe_to_html(self.d_study, max_rows=20),
+            )
+        return html_result_card(
+            title="Generalizability Theory (G-Study & D-Study)",
+            subtitle=f"design: {self.design} · measurement: {self.measurement}",
+            badges=[
+                ("E_rho2", fmt_badge_float(self.e_rho2)),
+                ("Phi", fmt_badge_float(self.phi)),
+                ("units", str(self.coverage.n_units)),
+                ("coders", str(self.coverage.n_coders)),
+            ],
+            table_html=dataframe_to_html(df[cols]),
+            extra_html=extra_html,
+            warnings=self.warnings,
+            notes=self.notes,
+        )
 
     def tables(self) -> dict[str, pd.DataFrame]:
         """Tidy tables: ``estimates``, ``d_study``, and ``coverage``."""

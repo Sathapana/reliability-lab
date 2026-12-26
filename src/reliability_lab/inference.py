@@ -704,6 +704,60 @@ def adjust_p_values(
     return dict(zip(keys, out, strict=True)) if keys is not None else out
 
 
+def evaluate_comparison_test(
+    differences: Mapping[str, Interval],
+    *,
+    confidence: float,
+    margin: float | None,
+    test: str | None,
+    adjust: AdjustMethod = "none",
+    bca_jackknife: Mapping[str, FloatArray] | None = None,
+    bca_theta: Mapping[str, float] | None = None,
+) -> tuple[dict[str, str], dict[str, float], dict[str, float], list[str]]:
+    """Evaluate non-inferiority or equivalence verdicts, p-values, and notes.
+
+    Preserves Phipson-Smyth Monte Carlo lower bounds and Holm / Benjamini-Hochberg
+    multiplicity adjustment without re-bootstrapping.
+    """
+    if adjust not in ADJUST_METHODS:
+        raise DesignError(f"adjust must be one of {list(ADJUST_METHODS)}; got {adjust!r}")
+    checked_margin = _check_test(margin, test)
+    verdicts: dict[str, str] = {}
+    p_values: dict[str, float] = {}
+    adjusted_p_values: dict[str, float] = {}
+    notes: list[str] = []
+    if test is None or checked_margin is None:
+        return verdicts, p_values, adjusted_p_values, notes
+
+    alpha_level = (1.0 - confidence) / 2.0
+    for name, interval in differences.items():
+        bca: tuple[float, float] | None = None
+        if interval.method_used == "bca" and bca_jackknife is not None and name in bca_jackknife:
+            theta_hat = (
+                bca_theta[name] if bca_theta is not None and name in bca_theta else interval.point
+            )
+            bca = bca_parameters(interval.distribution, theta_hat, bca_jackknife[name])
+        verdicts[name] = verdict(test, checked_margin, interval)
+        p_values[name] = decision_p_value(test, checked_margin, interval, confidence, bca)
+
+    if adjust != "none":
+        adjusted_p_values = adjust_p_values(p_values, adjust)
+        for name, adj_p in adjusted_p_values.items():
+            if verdicts[name] == REJECTS[test] and not (
+                math.isfinite(adj_p) and adj_p < alpha_level
+            ):
+                verdicts[name] = "inconclusive"
+
+    notes.append(_test_note(test, checked_margin, confidence))
+    if adjust != "none":
+        notes.append(
+            f"Adjusted p-values ({adjust}) control multiplicity across the "
+            f"{len(p_values)} reported missing-data policies; rejection verdicts "
+            f"require adjusted p < {alpha_level:g}."
+        )
+    return verdicts, p_values, adjusted_p_values, notes
+
+
 def bca_weights(seed: int, n_clusters: int, n_resamples: int) -> npt.NDArray[np.int64]:
     """Cluster weights of the BCa resamples (n x clusters).
 
@@ -1189,7 +1243,8 @@ def compare(
 
     arm_intervals: dict[str, dict[str, Interval]] = {"a": {}, "b": {}}
     differences: dict[str, Interval] = {}
-    bca_params: dict[str, tuple[float, float]] = {}
+    bca_jackknife: dict[str, FloatArray] = {}
+    bca_theta: dict[str, float] = {}
     for name in names:
         point_a = result_a.estimates[name].alpha
         point_b = result_b.estimates[name].alpha
@@ -1217,54 +1272,42 @@ def compare(
             confidence,
             on_undefined,
         )
+        jack_diff = jack_b - jack_a
+        theta_diff = theta_b - theta_a
         differences[name] = with_fallback(
             bca_interval(
                 name,
                 point_b - point_a,
                 dist_b - dist_a,
-                theta_b - theta_a,
-                jack_b - jack_a,
+                theta_diff,
+                jack_diff,
                 confidence,
             ),
             confidence,
             on_undefined,
         )
-        bca_params[name] = bca_parameters(dist_b - dist_a, theta_b - theta_a, jack_b - jack_a)
+        bca_jackknife[name] = jack_diff
+        bca_theta[name] = theta_diff
 
-    verdicts: dict[str, str] = {}
-    p_values: dict[str, float] = {}
-    adjusted_p_values: dict[str, float] = {}
-    if test is not None and margin is not None:
-        alpha_level = (1.0 - confidence) / 2.0
-        for name, interval in differences.items():
-            bca = bca_params.get(name) if interval.method_used == "bca" else None
-            verdicts[name] = verdict(test, margin, interval)
-            p_values[name] = decision_p_value(test, margin, interval, confidence, bca)
-        if adjust != "none":
-            adjusted_p_values = adjust_p_values(p_values, adjust)
-            for name, adj_p in adjusted_p_values.items():
-                if verdicts[name] == REJECTS[test] and not (
-                    math.isfinite(adj_p) and adj_p < alpha_level
-                ):
-                    verdicts[name] = "inconclusive"
+    verdicts, p_values, adjusted_p_values, test_notes = evaluate_comparison_test(
+        differences,
+        confidence=confidence,
+        margin=margin,
+        test=test,
+        adjust=adjust,
+        bca_jackknife=bca_jackknife,
+        bca_theta=bca_theta,
+    )
 
     recorded.extend(_interval_warnings(differences, n_resamples))
     within = " within strata" if strata else ""
-    notes: tuple[str, ...] = (
+    base_notes: tuple[str, ...] = (
         "Both configurations are evaluated on the same resampled "
         f"{level_used}s in every replicate{within}; the interval is on the difference "
         "alpha_b - alpha_a.",
         UNITS_NOTE.format(level=level_used, within=within),
     )
-    if test is not None:
-        notes += (_test_note(test, margin, confidence),)
-        if adjust != "none":
-            alpha_level = (1.0 - confidence) / 2.0
-            notes += (
-                f"Adjusted p-values ({adjust}) control multiplicity across the "
-                f"{len(p_values)} reported missing-data policies; rejection verdicts "
-                f"require adjusted p < {alpha_level:g}.",
-            )
+    notes: tuple[str, ...] = base_notes + tuple(test_notes)
 
     def arm(res: AlphaResult, ints: dict[str, Interval]) -> BootstrapResult:
         return BootstrapResult(
@@ -1304,6 +1347,10 @@ def compare(
         p_values=p_values,
         p_adjust=adjust,
         adjusted_p_values=adjusted_p_values,
+        _bca_jackknife=bca_jackknife,
+        _bca_theta=bca_theta,
+        _base_notes=base_notes,
+        _test_notes=tuple(test_notes),
     )
 
 
@@ -1456,6 +1503,7 @@ __all__ = [
     "compare",
     "decision_p_value",
     "draw_weights",
+    "evaluate_comparison_test",
     "kalpha_distribution",
     "kalpha_pool",
     "percentile_interval",

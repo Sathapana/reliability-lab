@@ -15,6 +15,14 @@ from numpy.typing import NDArray
 from scipy import optimize, sparse
 from scipy.special import log_ndtr, ndtr, ndtri
 
+from reliability_lab._display import (
+    dataframe_to_html,
+    fmt_badge_float,
+    html_kv_strip,
+    html_result_card,
+    html_section,
+    short_repr,
+)
 from reliability_lab._io import (
     _fmt,
     _fmt_any,
@@ -85,6 +93,57 @@ class SampleSizePlan:
             "significance": self.significance,
         }
         return pd.DataFrame([row])
+
+    def __repr__(self) -> str:
+        parts: list[tuple[str, Any]] = [
+            ("goal", self.goal),
+            ("generator", self.generator),
+            ("measurement", self.measurement),
+            ("n_units", self.n_units),
+            ("n_coders", self.n_coders),
+        ]
+        if self.target_power is not None:
+            parts.append(("target_power", self.target_power))
+        if self.achieved_power is not None:
+            parts.append(("achieved_power", self.achieved_power))
+        return short_repr("SampleSizePlan", parts)
+
+    def _repr_html_(self) -> str:
+        df = self.to_frame()
+        cols = [c for c in df.columns if df[c].notna().any()]
+        badges: list[tuple[str, str]] = [
+            ("planned N", str(self.n_units)),
+            ("coders/unit", str(self.n_coders)),
+            ("confidence", f"{self.confidence:.0%}"),
+        ]
+        if self.target_power is not None:
+            badges.append(("target power", fmt_badge_float(self.target_power, 2)))
+        if self.achieved_power is not None:
+            badges.append(("achieved power", fmt_badge_float(self.achieved_power, 3)))
+        if self.n_values is not None:
+            badges.append(("pairable values", str(self.n_values)))
+        extra_parts: list[str] = []
+        if self.parameters:
+            extra_parts.append(
+                html_kv_strip(
+                    "Parameters",
+                    [(k, _fmt_any(v)) for k, v in self.parameters.items()],
+                )
+            )
+        if self.curve is not None and not self.curve.empty:
+            extra_parts.append(
+                html_section("Evaluated grid", dataframe_to_html(self.curve, max_rows=20))
+            )
+        return html_result_card(
+            title="Sample-Size Plan",
+            subtitle=(
+                f"goal: {self.goal} · generator: {self.generator} · measurement: {self.measurement}"
+            ),
+            badges=badges,
+            table_html=dataframe_to_html(df[cols]),
+            extra_html="".join(extra_parts),
+            notes=self.notes,
+        )
 
     def tables(self) -> dict[str, pd.DataFrame]:
         """Flat tabular view of the plan and optional power curve."""

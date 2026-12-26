@@ -71,10 +71,14 @@ DESIGN_NOTES: dict[Design, str] = {
         "swapped. It applies to pairwise judgments whose labels name the winning candidate, "
         "not its position."
     ),
+    Design.HUMAN_LLM_ALIGNMENT: (
+        "Alignment of LLM judges with a human reference. Human reliability, LLM reliability, "
+        "averaged LLM-human alignment, and consensus alignment (when declared) are reported "
+        "separately and never pooled into a single alpha."
+    ),
 }
 
 _NOT_YET: dict[Design, str] = {
-    Design.HUMAN_LLM_ALIGNMENT: "human-LLM alignment (mixed panels) is planned for v1.0",
     Design.CONFIGURATION_CHANGE: (
         "configuration_change is a paired comparison, not a single-alpha design: declare the "
         "design each configuration is measured under and call study.compare(a=..., b=...)"
@@ -170,11 +174,121 @@ def configuration_masks(
     return [(tuple(_label(v) for v in key), codes == i) for i, key in enumerate(uniques)]
 
 
+def resolve_alignment_llm_coders(ratings: RatingFrame, coders: CoderSpec | None) -> CoderSpec:
+    """Resolve the :class:`CoderSpec` identifying LLM configurations in mixed panels.
+
+    When ``coders`` is omitted, uses ``["model_id", "condition_id"]`` if
+    ``condition_id`` is declared and non-null on all LLM rows, otherwise
+    ``"model_id"``. When provided explicitly, validates that every field is
+    declared and non-null on all LLM rows.
+    """
+    data = ratings._data
+    is_llm = ratings.is_llm
+    if coders is None:
+        if (
+            "condition_id" in ratings.declared
+            and is_llm.any()
+            and not data.loc[is_llm, "condition_id"].isna().any()
+        ):
+            return CoderSpec(["model_id", "condition_id"])
+        return CoderSpec("model_id")
+    if is_llm.any():
+        for field in coders.by:
+            if field not in ratings.declared:
+                raise DesignError(
+                    f"CoderSpec uses {field!r}, which was not mapped in RatingFrame.from_long"
+                )
+            missing = data.index[is_llm & data[field].isna()]
+            if len(missing):
+                raise DesignError(
+                    f"coder field {field!r} is missing in {len(missing)} LLM rows "
+                    f"{preview(missing)}; every LLM row needs a value for each coder field"
+                )
+    return coders
+
+
+def alignment_coder_labels(
+    ratings: RatingFrame,
+    coders: CoderSpec | None,
+    *,
+    consensus: Any = None,
+) -> tuple[
+    npt.NDArray[np.object_],
+    npt.NDArray[np.bool_],
+    npt.NDArray[np.bool_],
+    npt.NDArray[np.bool_],
+]:
+    """Build coder labels and disjoint role masks for ``design="human_llm_alignment"``.
+
+    Returns ``(labels, human_mask, consensus_mask, llm_mask)``. Non-LLM rows are
+    labelled by ``rater_id`` (with rows matching ``consensus`` placed in
+    ``consensus_mask`` and the remainder in ``human_mask``). LLM rows are labelled
+    by :func:`resolve_alignment_llm_coders`. Raises :class:`DesignError` if
+    ``consensus`` matches no non-LLM rows or if any human/consensus label collides
+    with an LLM coder label.
+    """
+    data = ratings._data
+    llm_mask = np.asarray(ratings.is_llm, dtype=bool)
+    non_llm = ~llm_mask
+
+    human_raw_labels = np.empty(0, dtype=object)
+    if non_llm.any():
+        if "rater_id" not in ratings.declared:
+            raise DesignError(
+                "human_llm_alignment requires 'rater_id' mapped in RatingFrame.from_long"
+            )
+        missing_human = data.index[non_llm & data["rater_id"].isna()]
+        if len(missing_human):
+            raise DesignError(
+                f"rater_id is missing in {len(missing_human)} human rows {preview(missing_human)}"
+            )
+        human_raw_labels = data.loc[non_llm, "rater_id"].map(_label).to_numpy(dtype=object)
+
+    consensus_mask = np.zeros(len(data), dtype=bool)
+    if consensus is not None:
+        target = _label(consensus)
+        if non_llm.any():
+            consensus_mask[non_llm] = human_raw_labels == target
+        if not consensus_mask.any():
+            available = preview(pd.unique(human_raw_labels)) if len(human_raw_labels) else "[]"
+            raise DesignError(
+                f"consensus={consensus!r} matched no non-LLM rows (human rater_id values: "
+                f"{available})"
+            )
+    human_mask = non_llm & (~consensus_mask)
+
+    llm_raw_labels = np.empty(0, dtype=object)
+    if llm_mask.any():
+        llm_spec = resolve_alignment_llm_coders(ratings, coders)
+        parts = [data.loc[llm_mask, f].map(_label).to_numpy(dtype=object) for f in llm_spec.by]
+        if len(parts) == 1:
+            llm_raw_labels = parts[0]
+        else:
+            llm_raw_labels = np.array(
+                [" | ".join(row) for row in zip(*parts, strict=True)], dtype=object
+            )
+
+    if len(human_raw_labels) and len(llm_raw_labels):
+        overlap = sorted(set(human_raw_labels) & set(llm_raw_labels), key=str)
+        if overlap:
+            raise DesignError(
+                f"human rater_id values collide with LLM coder labels {preview(overlap)}; "
+                "give human raters and LLM configurations distinct labels"
+            )
+
+    labels = np.empty(len(data), dtype=object)
+    labels[non_llm] = human_raw_labels
+    labels[llm_mask] = llm_raw_labels
+    return labels, human_mask, consensus_mask, llm_mask
+
+
 def check_design(
     design: Design,
     ratings: RatingFrame,
     coders: CoderSpec,
     coder_labels: npt.NDArray[np.object_],
+    *,
+    consensus: Any = None,
 ) -> DesignCheck:
     """Refuse designs the data cannot support, and collect the caveats of the rest.
 
@@ -185,10 +299,40 @@ def check_design(
         raise NotImplementedError(_NOT_YET[design])
     data = ratings._data
     is_llm = ratings.is_llm
+
+    if design is Design.HUMAN_LLM_ALIGNMENT:
+        if not is_llm.any():
+            raise DesignError("human_llm_alignment needs LLM rows (rows with a non-null model_id)")
+        if is_llm.all():
+            raise DesignError(
+                "human_llm_alignment needs human or consensus rows (rows without a model_id)"
+            )
+        labels, human_mask, consensus_mask, llm_mask = alignment_coder_labels(
+            ratings, coders, consensus=consensus
+        )
+        units = data["unit_id"].to_numpy()
+        if human_mask.any():
+            _require_one_rating_per_coder(units[human_mask], labels[human_mask])
+        if consensus_mask.any():
+            _require_one_rating_per_coder(units[consensus_mask], labels[consensus_mask])
+        _require_one_rating_per_coder(units[llm_mask], labels[llm_mask])
+        alignment_warnings: list[tuple[type[ReliabilityWarning], str]] = []
+        llm_labels = labels[llm_mask]
+        if len(pd.unique(llm_labels)) >= 2:
+            alignment_warnings.extend(_dependence_warnings(ratings._subset(llm_mask), llm_labels))
+        return DesignCheck(
+            notes=(DESIGN_NOTES[Design.HUMAN_LLM_ALIGNMENT],),
+            warnings=tuple(alignment_warnings),
+            configurations=((),),
+        )
+
+    if consensus is not None:
+        raise DesignError("consensus is only valid with design='human_llm_alignment'")
     if is_llm.any() and not is_llm.all():
         raise DesignError(
             f"the ratings mix {int((~is_llm).sum())} human rows and {int(is_llm.sum())} LLM "
-            "rows; mixed human-LLM panels are planned for v1.0. Filter the ratings to one kind."
+            "rows; use design='human_llm_alignment' for mixed human-LLM panels, or filter "
+            "the ratings to one kind."
         )
     if design is Design.HUMAN_PANEL and is_llm.any():
         raise DesignError("human_panel was declared but the rows carry a model_id (LLM rows)")
@@ -309,9 +453,13 @@ def _require_one_rating_per_coder(
 
 
 __all__ = [
+    "DESIGN_NOTES",
     "SINGLE_CONFIGURATION",
     "CoderSpec",
     "Design",
+    "DesignCheck",
+    "alignment_coder_labels",
     "check_design",
     "configuration_masks",
+    "resolve_alignment_llm_coders",
 ]

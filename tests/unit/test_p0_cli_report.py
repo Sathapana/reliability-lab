@@ -86,7 +86,7 @@ def test_valid_init_designs_and_measurements_constants() -> None:
     assert "circular" in VALID_INIT_MEASUREMENTS
 
 
-@pytest.mark.parametrize("design", VALID_INIT_DESIGNS)
+@pytest.mark.parametrize("design", [d for d in VALID_INIT_DESIGNS if d != "human_llm_alignment"])
 def test_cli_init_evaluate_roundtrip_all_designs(design: str, tmp_path: Path) -> None:
     toml_path = tmp_path / f"{design}.toml"
     csv_path = tmp_path / f"{design}.csv"

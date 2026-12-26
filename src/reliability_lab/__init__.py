@@ -1,6 +1,7 @@
 """reliability-lab: study design for the reliability of LLM and human judgments."""
 
 from reliability_lab._version import __version__
+from reliability_lab.alignment import AlignmentBootstrapResult, AlignmentResult
 from reliability_lab.alpha import BIPOLAR, INTERVAL, NOMINAL, ORDINAL, RATIO, Distance, circular
 from reliability_lab.data import RatingFrame, Status
 from reliability_lab.design import CoderSpec, Design
@@ -17,6 +18,7 @@ from reliability_lab.exceptions import (
     TraceWarning,
     UndefinedAlphaError,
 )
+from reliability_lab.facade import alignment, evaluate, krippendorff_alpha
 from reliability_lab.inference import adjust_p_values
 from reliability_lab.llm import TraceSidecar, UnitSidecar
 from reliability_lab.metrics import (
@@ -69,6 +71,8 @@ __all__ = [
     "ORDINAL",
     "RATIO",
     "AdjustMethod",
+    "AlignmentBootstrapResult",
+    "AlignmentResult",
     "AlphaEstimate",
     "AlphaResult",
     "BootstrapResult",
@@ -111,15 +115,18 @@ __all__ = [
     "VarianceComponents",
     "__version__",
     "adjust_p_values",
+    "alignment",
     "circular",
     "compute_gwet",
     "compute_icc",
     "compute_kappa",
+    "evaluate",
     "format_interval_bars",
     "g_theory",
     "gwet",
     "icc",
     "kappa",
+    "krippendorff_alpha",
     "plan_alpha",
     "plan_equivalence",
     "plan_krippendorff",

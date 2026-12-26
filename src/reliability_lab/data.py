@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import json
 import math
-from collections.abc import Hashable, Iterable, Sequence
+import os
+from collections.abc import Hashable, Iterable, Mapping, Sequence
 from enum import StrEnum
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -131,6 +134,88 @@ def _as_pandas(df: object) -> pd.DataFrame:
     return _arrow_to_pandas(pa.table(df))
 
 
+LongInput = (
+    pd.DataFrame | ArrowStreamExportable | Mapping[Any, Sequence[Any]] | Sequence[Mapping[Any, Any]]
+)
+WideInput = pd.DataFrame | ArrowStreamExportable | Mapping[Any, Sequence[Any]] | npt.NDArray[Any]
+
+
+def _as_long_frame(df: object) -> pd.DataFrame:
+    """Convert a long-form DataFrame, Arrow table, columnar dict, or record list to DataFrame."""
+    if isinstance(df, pd.DataFrame) or hasattr(df, "__arrow_c_stream__"):
+        return _as_pandas(df)
+    if isinstance(df, Mapping):
+        try:
+            return pd.DataFrame(dict(df))
+        except ValueError as exc:
+            raise SchemaError(f"cannot build ratings table from mapping: {exc}") from exc
+    if isinstance(df, Sequence) and not isinstance(df, str | bytes | bytearray):
+        if len(df) == 0:
+            raise SchemaError("ratings records sequence is empty")
+        if all(isinstance(row, Mapping) for row in df):
+            return pd.DataFrame.from_records([dict(row) for row in df])
+    raise TypeError(
+        "expected a pandas DataFrame or an Arrow table (a polars DataFrame, DuckDB relation or "
+        "pyarrow Table), or a columnar dict / sequence of record dicts; "
+        f"got {type(df).__name__}"
+    )
+
+
+def _as_wide_frame(df: object) -> pd.DataFrame:
+    """Convert a wide DataFrame, Arrow table, coder-sequence dict, or 2D array to DataFrame."""
+    if isinstance(df, pd.DataFrame) or hasattr(df, "__arrow_c_stream__"):
+        return _as_pandas(df)
+    if isinstance(df, np.ndarray):
+        if df.ndim != 2:
+            raise SchemaError(
+                f"wide numpy array must be 2D with shape (n_units, n_coders); got {df.ndim}D "
+                f"with shape {df.shape}"
+            )
+        n_units, n_coders = df.shape
+        return pd.DataFrame(
+            df,
+            index=[f"unit_{i}" for i in range(n_units)],
+            columns=[f"rater_{j}" for j in range(n_coders)],
+        )
+    if isinstance(df, Mapping):
+        if not df:
+            raise SchemaError("wide ratings mapping is empty")
+        try:
+            return pd.DataFrame(dict(df))
+        except ValueError as exc:
+            raise SchemaError(f"cannot build wide ratings table from mapping: {exc}") from exc
+    raise TypeError(
+        "expected a pandas DataFrame, Arrow table, mapping of coder sequences, or 2D numpy array; "
+        f"got {type(df).__name__}"
+    )
+
+
+def read_jsonl_records(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
+    """Read newline-delimited JSON objects from a ``.jsonl`` / ``.ndjson`` file."""
+    file_path = Path(path)
+    records: list[dict[str, Any]] = []
+    with file_path.open("r", encoding="utf-8-sig") as fh:
+        for lineno, line in enumerate(fh, start=1):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                parsed = json.loads(stripped)
+            except json.JSONDecodeError as exc:
+                raise SchemaError(
+                    f"malformed JSON on line {lineno} of {file_path}: {exc.msg}"
+                ) from exc
+            if not isinstance(parsed, dict):
+                raise SchemaError(
+                    f"expected a JSON object on line {lineno} of {file_path}, "
+                    f"got {type(parsed).__name__}"
+                )
+            records.append(parsed)
+    if not records:
+        raise SchemaError(f"JSONL file is empty: {file_path}")
+    return records
+
+
 def _import_pyarrow(purpose: str) -> Any:
     try:
         return importlib.import_module("pyarrow")
@@ -205,7 +290,7 @@ class RatingFrame:
     @classmethod
     def from_long(
         cls,
-        df: pd.DataFrame | ArrowStreamExportable,
+        df: LongInput,
         *,
         unit: Hashable | None = None,
         rater: Hashable | None = None,
@@ -234,15 +319,15 @@ class RatingFrame:
         Optional telemetry fields (``prompt_tokens``, ``completion_tokens``,
         ``latency_ms``, ``cost``) record per-attempt non-negative resource metrics.
 
-        ``df`` is a pandas DataFrame, or any table that exports an Arrow stream
-        (a polars DataFrame, DuckDB relation or pyarrow Table). Arrow tables are
-        converted to pandas through pyarrow, the ``parquet`` extra; the ratings
-        are copied, not shared.
+        ``df`` is a pandas DataFrame, an Arrow table (polars DataFrame, DuckDB relation
+        or pyarrow Table), a columnar mapping ``{column: sequence}``, or a sequence of
+        record mappings ``[{column: value}, ...]``. Arrow tables are converted to pandas
+        through pyarrow, the ``parquet`` extra; the ratings are copied, not shared.
         """
-        df = _as_pandas(df)
-        unit = _auto_column(df, unit, "unit", ("unit_id", "unit"))
-        rater = _auto_column(df, rater, "rater", ("rater_id", "rater"))
-        value = _auto_column(df, value, "value", ("value",))
+        frame = _as_long_frame(df)
+        unit = _auto_column(frame, unit, "unit", ("unit_id", "unit"))
+        rater = _auto_column(frame, rater, "rater", ("rater_id", "rater"))
+        value = _auto_column(frame, value, "value", ("value",))
         mapping: dict[str, Hashable | None] = {
             "unit_id": unit,
             "rater_id": rater,
@@ -260,18 +345,18 @@ class RatingFrame:
             "latency_ms": latency_ms,
             "cost": cost,
         }
-        absent = [c for c in mapping.values() if c is not None and c not in df.columns]
+        absent = [c for c in mapping.values() if c is not None and c not in frame.columns]
         if absent:
             raise SchemaError(f"columns not found in the ratings table: {preview(absent)}")
 
-        n = len(df)
+        n = len(frame)
         columns: dict[str, Any] = {}
         for field, column in mapping.items():
             if column is None:
                 columns[field] = np.full(n, None, dtype=object)
             else:
-                columns[field] = _clean_column(df[column])
-        data = pd.DataFrame(columns, index=df.index)
+                columns[field] = _clean_column(frame[column])
+        data = pd.DataFrame(columns, index=frame.index)
 
         for field in ("unit_id", "rater_id"):
             _require_complete(data, field, mapping[field])
@@ -339,9 +424,108 @@ class RatingFrame:
         return cls(data, declared | {"status"}, implicit_status=status is None)
 
     @classmethod
+    def from_records(
+        cls,
+        records: Sequence[Mapping[Any, Any]],
+        *,
+        unit: Hashable | None = None,
+        rater: Hashable | None = None,
+        value: Hashable | None = None,
+        status: Hashable | None = None,
+        group: Hashable | None = None,
+        stratum: Hashable | None = None,
+        model_id: Hashable | None = None,
+        model_family: Hashable | None = None,
+        condition_id: Hashable | None = None,
+        run_id: Hashable | None = None,
+        attempt: Hashable | None = None,
+        prompt_tokens: Hashable | None = None,
+        completion_tokens: Hashable | None = None,
+        latency_ms: Hashable | None = None,
+        cost: Hashable | None = None,
+    ) -> RatingFrame:
+        """Build a :class:`RatingFrame` from a sequence of record dicts.
+
+        Delegates to :meth:`from_long` with the same keyword arguments and
+        canonical column auto-detection.
+        """
+        if isinstance(records, Mapping | str | bytes | bytearray) or not isinstance(
+            records, Sequence
+        ):
+            raise TypeError(f"records must be a sequence of mappings, got {type(records).__name__}")
+        if len(records) == 0:
+            raise SchemaError("ratings records sequence is empty")
+        if not all(isinstance(row, Mapping) for row in records):
+            raise SchemaError("every item in records must be a mapping of column names to values")
+        return cls.from_long(
+            records,
+            unit=unit,
+            rater=rater,
+            value=value,
+            status=status,
+            group=group,
+            stratum=stratum,
+            model_id=model_id,
+            model_family=model_family,
+            condition_id=condition_id,
+            run_id=run_id,
+            attempt=attempt,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            latency_ms=latency_ms,
+            cost=cost,
+        )
+
+    @classmethod
+    def from_jsonl(
+        cls,
+        path: str | os.PathLike[str],
+        *,
+        unit: Hashable | None = None,
+        rater: Hashable | None = None,
+        value: Hashable | None = None,
+        status: Hashable | None = None,
+        group: Hashable | None = None,
+        stratum: Hashable | None = None,
+        model_id: Hashable | None = None,
+        model_family: Hashable | None = None,
+        condition_id: Hashable | None = None,
+        run_id: Hashable | None = None,
+        attempt: Hashable | None = None,
+        prompt_tokens: Hashable | None = None,
+        completion_tokens: Hashable | None = None,
+        latency_ms: Hashable | None = None,
+        cost: Hashable | None = None,
+    ) -> RatingFrame:
+        """Build a :class:`RatingFrame` from a ``.jsonl`` / ``.ndjson`` log file.
+
+        Blank lines are ignored. Raises :class:`SchemaError` on malformed JSON,
+        non-object lines, or empty files, and delegates to :meth:`from_records`.
+        """
+        records = read_jsonl_records(path)
+        return cls.from_records(
+            records,
+            unit=unit,
+            rater=rater,
+            value=value,
+            status=status,
+            group=group,
+            stratum=stratum,
+            model_id=model_id,
+            model_family=model_family,
+            condition_id=condition_id,
+            run_id=run_id,
+            attempt=attempt,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            latency_ms=latency_ms,
+            cost=cost,
+        )
+
+    @classmethod
     def from_wide(
         cls,
-        df: pd.DataFrame | ArrowStreamExportable,
+        df: WideInput,
         *,
         unit: Hashable | None = None,
         raters: Sequence[Hashable] | None = None,
@@ -353,8 +537,9 @@ class RatingFrame:
         Parameters
         ----------
         df:
-            A pandas DataFrame or Arrow table with one row per unit and one column per
-            rater.
+            A pandas DataFrame, Arrow table, mapping of ``{coder: ratings_per_unit}``,
+            or 2D numpy array with shape ``(n_units, n_coders)`` (which auto-generates
+            ``unit_0..`` and ``rater_0..`` labels).
         unit:
             Optional column name holding unit identifiers. When omitted, ``df.index``
             is used.
@@ -367,7 +552,7 @@ class RatingFrame:
             When True (default), missing cells (``None`` / ``NaN`` / ``pd.NA``) are
             dropped as unrated pairs instead of failing validation.
         """
-        frame = _as_pandas(df)
+        frame = _as_wide_frame(df)
         if unit is not None:
             if unit not in frame.columns:
                 raise SchemaError(

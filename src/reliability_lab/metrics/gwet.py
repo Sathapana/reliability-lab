@@ -28,6 +28,13 @@ import numpy.typing as npt
 import pandas as pd
 from scipy import sparse, stats
 
+from reliability_lab._display import (
+    dataframe_to_html,
+    fmt_badge_float,
+    html_result_card,
+    merge_bootstrap_summary,
+    short_repr,
+)
 from reliability_lab._io import (
     _arrow_safe,
     _fmt,
@@ -945,6 +952,54 @@ class GwetResult:
     def to_frame(self) -> pd.DataFrame:
         """One row per estimate."""
         return pd.DataFrame([e.summary_row() for e in self.estimates.values()])
+
+    def summary_frame(self, bootstrap: BootstrapResult | None = None) -> pd.DataFrame:
+        """One row per estimate, optionally merged with bootstrap confidence intervals."""
+        base = self.to_frame()
+        if bootstrap is None:
+            return base
+        if not isinstance(bootstrap, BootstrapResult):
+            raise TypeError(f"bootstrap must be a BootstrapResult or None; got {type(bootstrap)!r}")
+        return merge_bootstrap_summary(base, bootstrap.to_frame())
+
+    def __repr__(self) -> str:
+        return short_repr(
+            "GwetResult",
+            [
+                ("coefficient", self.coefficient_name),
+                ("weights", self.weights_name),
+                ("design", self.design),
+                ("ac", self.ac),
+                ("units", self.coverage.n_units),
+                ("coders", self.coverage.n_coders),
+            ],
+        )
+
+    def _repr_html_(self) -> str:
+        df = self.to_frame()
+        cols = [
+            c
+            for c in ("estimate", "ac", "pa", "pe", "se", "low", "high", "p_value")
+            if c in df.columns
+        ]
+        if any(not e.defined for e in self.estimates.values()) and "undefined_reason" in df.columns:
+            cols.append("undefined_reason")
+        return html_result_card(
+            title=f"Gwet's {self.coefficient_name}",
+            subtitle=(
+                f"weights: {self.weights_name} · design: {self.design} · "
+                f"measurement: {self.measurement}"
+            ),
+            badges=[
+                (self.coefficient_name, fmt_badge_float(self.ac)),
+                ("weights", self.weights_name),
+                ("units", str(self.coverage.n_units)),
+                ("coders", str(self.coverage.n_coders)),
+            ],
+            table_html=dataframe_to_html(df[cols]),
+            warnings=self.warnings,
+            notes=self.notes,
+        )
 
     def tables(self) -> dict[str, pd.DataFrame]:
         """Tidy tables: ``estimates``, ``weights``, and ``coverage``."""

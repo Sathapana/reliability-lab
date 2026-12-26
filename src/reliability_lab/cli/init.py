@@ -12,6 +12,7 @@ VALID_INIT_DESIGNS: tuple[str, ...] = (
     "prompt_robustness",
     "order_robustness",
     "repeatability",
+    "human_llm_alignment",
 )
 VALID_INIT_MEASUREMENTS: tuple[str, ...] = (
     "nominal",
@@ -53,10 +54,32 @@ def render_study_toml(
         circumference_line = ""
     if design == "human_panel":
         coders_line = 'coders = ["rater_id"]'
+        consensus_line = ""
         extra_cols = ""
         sidecar_block = ""
+    elif design == "human_llm_alignment":
+        coders_line = (
+            'coders = ["model_id", "condition_id"]  '
+            "# identifies LLM judges; human rows use rater_id"
+        )
+        consensus_line = (
+            '# consensus = "consensus"  '
+            "# optional human consensus rater_id (never pooled with individual humans)\n"
+        )
+        extra_cols = (
+            'model_id = "model_id"\nmodel_family = "model_family"\ncondition_id = "condition_id"\n'
+        )
+        sidecar_block = (
+            "\n# [trace]\n"
+            '# path = "trace.csv"\n'
+            '# condition = "condition_id"\n'
+            '# provider = "provider"\n'
+            '# prompt_hash = "prompt_hash"\n'
+            '# rubric_version = "rubric_version"\n'
+        )
     elif design == "inter_model":
         coders_line = 'coders = ["model_id", "condition_id"]'
+        consensus_line = ""
         extra_cols = (
             'model_id = "model_id"\nmodel_family = "model_family"\ncondition_id = "condition_id"\n'
         )
@@ -70,6 +93,7 @@ def render_study_toml(
         )
     elif design == "repeatability":
         coders_line = 'coders = ["model_id", "condition_id", "run_id"]'
+        consensus_line = ""
         extra_cols = 'model_id = "model_id"\ncondition_id = "condition_id"\nrun_id = "run_id"\n'
         sidecar_block = (
             "\n# [trace]\n"
@@ -79,6 +103,7 @@ def render_study_toml(
         )
     elif design == "order_robustness":
         coders_line = 'coders = ["model_id", "condition_id"]'
+        consensus_line = ""
         extra_cols = 'model_id = "model_id"\ncondition_id = "condition_id"\n'
         sidecar_block = (
             "\n# [trace]  # required for order_robustness (or pass --trace trace.csv)\n"
@@ -88,6 +113,7 @@ def render_study_toml(
         )
     else:
         coders_line = 'coders = ["model_id", "condition_id"]'
+        consensus_line = ""
         extra_cols = 'model_id = "model_id"\ncondition_id = "condition_id"\n'
         sidecar_block = (
             "\n# [trace]\n"
@@ -111,6 +137,7 @@ def render_study_toml(
         f"values = {values_line}\n"
         f"{coders_line}\n"
         f'design = "{design}"\n'
+        f"{consensus_line}"
         f"{policies_line}\n"
         '# abstain_as = "missing"\n'
         '# inapplicable_as = "missing"\n'

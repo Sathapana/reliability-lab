@@ -7,6 +7,8 @@ Every result converts to a versioned, JSON-safe dict with its provenance
 
 from __future__ import annotations
 
+import dataclasses
+import html
 import math
 import os
 import warnings
@@ -19,6 +21,17 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
+from reliability_lab._display import (
+    dataframe_to_html,
+    fmt_badge_float,
+    html_kv_strip,
+    html_result_card,
+    html_section,
+    interval_bounds,
+    merge_bootstrap_summary,
+    short_repr,
+    svg_interval_bar,
+)
 from reliability_lab._io import (
     SCHEMA_VERSION,
     _fmt,
@@ -34,6 +47,7 @@ from reliability_lab.exceptions import (
     BootstrapWarning,
     CategorySkewWarning,
     CoderDependenceWarning,
+    DesignError,
     DomainSizeWarning,
     ReliabilityLabError,
     ReliabilityWarning,
@@ -159,10 +173,10 @@ class AlphaEstimate:
     n_pairable_values: int
     n_pairable_units: int
     n_unpairable_units: int
-    coincidence: pd.DataFrame
-    expected: pd.DataFrame
-    category_distribution: pd.Series[float]
-    per_unit: pd.DataFrame
+    coincidence: pd.DataFrame = field(repr=False)
+    expected: pd.DataFrame = field(repr=False)
+    category_distribution: pd.Series[float] = field(repr=False)
+    per_unit: pd.DataFrame = field(repr=False)
     undefined_reason: str | None = None
     n_imputed: int = 0
     n_unanchored: int = 0
@@ -346,6 +360,72 @@ class AlphaResult:
     def to_frame(self) -> pd.DataFrame:
         """One row per estimate."""
         return pd.DataFrame([e.summary_row() for e in self.estimates.values()])
+
+    def summary_frame(self, bootstrap: BootstrapResult | None = None) -> pd.DataFrame:
+        """One row per estimate, optionally merged with bootstrap confidence intervals."""
+        base = self.to_frame()
+        if bootstrap is None:
+            return base
+        if not isinstance(bootstrap, BootstrapResult):
+            raise TypeError(f"bootstrap must be a BootstrapResult or None; got {type(bootstrap)!r}")
+        return merge_bootstrap_summary(base, bootstrap.to_frame())
+
+    def __repr__(self) -> str:
+        return short_repr(
+            "AlphaResult",
+            [
+                ("design", self.design),
+                ("measurement", self.measurement),
+                ("alpha", self.alpha),
+                ("units", self.coverage.n_units),
+                ("coders", self.coverage.n_coders),
+            ],
+        )
+
+    def _repr_html_(self) -> str:
+        df = self.to_frame()
+        cols = [
+            c
+            for c in (
+                "estimate",
+                "alpha",
+                "d_o",
+                "d_e",
+                "observed_agreement",
+                "n_pairable_values",
+                "n_pairable_units",
+            )
+            if c in df.columns
+        ]
+        if any(not e.defined for e in self.estimates.values()) and "undefined_reason" in df.columns:
+            cols.append("undefined_reason")
+        extra_parts: list[str] = []
+        if self.diagnostics:
+            diag_items = [
+                (
+                    d.name,
+                    ", ".join(f"{k}={_fmt_any(v)}" for k, v in d.values.items()),
+                )
+                for d in self.diagnostics.values()
+            ]
+            extra_parts.append(html_kv_strip("Diagnostics", diag_items))
+        if self.trace_findings:
+            items = "".join(f"<li>{html.escape(f, quote=True)}</li>" for f in self.trace_findings)
+            extra_parts.append(html_section("Trace findings", f"<ul>{items}</ul>"))
+        return html_result_card(
+            title="Krippendorff's Alpha",
+            subtitle=f"design: {self.design} · measurement: {self.measurement}",
+            badges=[
+                ("alpha", fmt_badge_float(self.alpha)),
+                ("units", str(self.coverage.n_units)),
+                ("coders", str(self.coverage.n_coders)),
+                ("density", f"{self.coverage.coding_density:.1%}"),
+            ],
+            table_html=dataframe_to_html(df[cols]),
+            extra_html="".join(extra_parts),
+            warnings=self.warnings,
+            notes=self.notes,
+        )
 
     def tables(self) -> dict[str, pd.DataFrame]:
         """Tidy tables: ``estimates``, ``per_unit``, ``coincidence`` (long), ``coverage``,
@@ -654,6 +734,87 @@ class BootstrapResult:
         """One row per estimate."""
         return pd.DataFrame([i.summary_row() for i in self.intervals.values()])
 
+    def __repr__(self) -> str:
+        parts: list[tuple[str, Any]] = [
+            ("scheme", self.scheme),
+            ("method", self.method),
+            ("confidence", self.confidence),
+            ("n_resamples", self.n_resamples),
+        ]
+        primary = self.intervals.get("as_missing") or next(iter(self.intervals.values()), None)
+        if primary is not None:
+            parts.extend(
+                [
+                    ("point", primary.point),
+                    ("low", primary.low),
+                    ("high", primary.high),
+                ]
+            )
+        return short_repr("BootstrapResult", parts)
+
+    def _repr_html_(self) -> str:
+        df = self.to_frame()
+        cols = [c for c in ("estimate", "point", "low", "high", "n_failed") if c in df.columns]
+        if self.alpha_min is not None and "p_below_min" in df.columns:
+            cols.append("p_below_min")
+        if any(i.fallback_reason for i in self.intervals.values()) and "method_used" in df.columns:
+            cols.append("method_used")
+
+        ivs = list(self.intervals.values())
+        refs = (self.alpha_min,) if self.alpha_min is not None else ()
+        vmin, vmax = interval_bounds(
+            [i.point for i in ivs],
+            [i.low for i in ivs],
+            [i.high for i in ivs],
+            refs=refs,
+            default=(-1.0, 1.0),
+        )
+        svg_bars = {
+            idx: svg_interval_bar(
+                iv.point, iv.low, iv.high, vmin=vmin, vmax=vmax, ref=self.alpha_min
+            )
+            for idx, iv in enumerate(ivs)
+        }
+        extra_html = ""
+        if self.family_intervals:
+            fam_ivs = list(self.family_intervals.values())
+            fam_df = pd.DataFrame([i.summary_row() for i in fam_ivs])
+            fam_cols = [
+                c for c in ("estimate", "point", "low", "high", "n_failed") if c in fam_df.columns
+            ]
+            f_vmin, f_vmax = interval_bounds(
+                [i.point for i in fam_ivs],
+                [i.low for i in fam_ivs],
+                [i.high for i in fam_ivs],
+                refs=(0.0,),
+                default=(-1.0, 1.0),
+            )
+            fam_bars = {
+                idx: svg_interval_bar(iv.point, iv.low, iv.high, vmin=f_vmin, vmax=f_vmax, ref=0.0)
+                for idx, iv in enumerate(fam_ivs)
+            }
+            extra_html = html_section(
+                "Family intervals",
+                dataframe_to_html(fam_df[fam_cols], svg_bars=fam_bars),
+            )
+
+        return html_result_card(
+            title="Bootstrap Intervals",
+            subtitle=self.describe(),
+            badges=[
+                ("design", self.design),
+                ("measurement", self.measurement),
+                ("scheme", self.scheme),
+                ("method", self.method),
+                ("confidence", f"{self.confidence:.0%}"),
+                ("resamples", str(self.n_resamples)),
+            ],
+            table_html=dataframe_to_html(df[cols], svg_bars=svg_bars),
+            extra_html=extra_html,
+            warnings=self.warnings,
+            notes=self.notes,
+        )
+
     def metadata(self) -> dict[str, Any]:
         return {
             "scheme": self.scheme,
@@ -753,9 +914,146 @@ class ComparisonResult:
     p_values: Mapping[str, float] = field(default_factory=dict)
     p_adjust: AdjustMethod = "none"
     adjusted_p_values: Mapping[str, float] = field(default_factory=dict)
+    _bca_jackknife: Mapping[str, npt.NDArray[np.float64]] = field(default_factory=dict, repr=False)
+    _bca_theta: Mapping[str, float] = field(default_factory=dict, repr=False)
+    _base_notes: tuple[str, ...] | None = field(default=None, repr=False)
+    _test_notes: tuple[str, ...] = field(default=(), repr=False)
 
     def __getitem__(self, name: str) -> Interval:
         return self.differences[name]
+
+    def at_margin(
+        self,
+        margin: float,
+        *,
+        test: Test | None = None,
+        adjust: AdjustMethod | None = None,
+    ) -> ComparisonResult:
+        """Re-evaluate verdicts and p-values at a new margin without re-bootstrapping.
+
+        Uses the already-computed paired bootstrap difference distributions (and stored
+        paired BCa jackknife values when ``method="bca"``), producing identical verdicts
+        and p-values to a fresh :meth:`ReliabilityStudy.compare` call with the same seed.
+        """
+        from reliability_lab.inference import evaluate_comparison_test
+
+        if (
+            isinstance(margin, bool)
+            or not isinstance(margin, int | float | np.floating | np.integer)
+            or not math.isfinite(margin)
+            or margin <= 0
+        ):
+            raise DesignError(f"margin must be a finite number above 0; got {margin!r}")
+        resolved_test: str = (self.test or "non_inferiority") if test is None else test
+        resolved_adjust: AdjustMethod = self.p_adjust if adjust is None else adjust
+        verdicts, p_values, adjusted_p_values, test_notes = evaluate_comparison_test(
+            self.differences,
+            confidence=self.arm_a.confidence,
+            margin=float(margin),
+            test=resolved_test,
+            adjust=resolved_adjust,
+            bca_jackknife=self._bca_jackknife,
+            bca_theta=self._bca_theta,
+        )
+        new_test_notes = tuple(test_notes)
+        if self._base_notes is not None:
+            known = set(self._base_notes) | set(self._test_notes)
+            trailing_notes = tuple(n for n in self.notes if n not in known)
+            combined_notes = self._base_notes + new_test_notes + trailing_notes
+        else:
+            prev_test = set(self._test_notes)
+            combined_notes = tuple(n for n in self.notes if n not in prev_test) + new_test_notes
+        return dataclasses.replace(
+            self,
+            margin=float(margin),
+            test=resolved_test,
+            verdicts=verdicts,
+            p_values=p_values,
+            p_adjust=resolved_adjust,
+            adjusted_p_values=adjusted_p_values,
+            notes=combined_notes,
+            _test_notes=new_test_notes,
+        )
+
+    def __repr__(self) -> str:
+        parts: list[tuple[str, Any]] = [
+            ("design", self.design),
+            ("measurement", self.measurement),
+        ]
+        primary_name = (
+            "as_missing" if "as_missing" in self.differences else next(iter(self.differences), None)
+        )
+        if primary_name is not None:
+            diff = self.differences[primary_name]
+            parts.extend([("diff", diff.point), ("low", diff.low), ("high", diff.high)])
+        if self.test is not None:
+            parts.extend([("test", self.test), ("margin", self.margin)])
+        if primary_name is not None and primary_name in self.verdicts:
+            parts.append(("verdict", self.verdicts[primary_name]))
+        if self.p_adjust != "none":
+            parts.append(("adjust", self.p_adjust))
+        return short_repr("ComparisonResult", parts)
+
+    def _repr_html_(self) -> str:
+        df = self.to_frame()
+        cols = [
+            c
+            for c in ("estimate", "alpha_a", "alpha_b", "diff_point", "diff_low", "diff_high")
+            if c in df.columns
+        ]
+        if self.test is not None:
+            for c in ("verdict", "p_value", "p_value_adjusted"):
+                if c in df.columns:
+                    cols.append(c)
+
+        diffs = list(self.differences.values())
+        ref_line = (
+            -self.margin if self.test == "non_inferiority" and self.margin is not None else 0.0
+        )
+        extra_refs: list[float] = [ref_line]
+        if self.test == "equivalence" and self.margin is not None:
+            extra_refs.extend([-self.margin, self.margin])
+        vmin, vmax = interval_bounds(
+            [d.point for d in diffs],
+            [d.low for d in diffs],
+            [d.high for d in diffs],
+            refs=extra_refs,
+            default=(-0.5, 0.5),
+        )
+        svg_bars = {
+            idx: svg_interval_bar(d.point, d.low, d.high, vmin=vmin, vmax=vmax, ref=ref_line)
+            for idx, d in enumerate(diffs)
+        }
+
+        badges: list[tuple[str, str]] = [
+            ("design", self.design),
+            ("measurement", self.measurement),
+            ("method", self.arm_a.method),
+            ("confidence", f"{self.arm_a.confidence:.0%}"),
+        ]
+        if self.test is not None:
+            badges.append(("test", self.test))
+            if self.margin is not None:
+                badges.append(("margin", f"{self.margin:g}"))
+        if self.p_adjust != "none":
+            badges.append(("p_adjust", self.p_adjust))
+
+        extra_html = ""
+        if self.configuration_diff:
+            cfg_items = [
+                (k, f"{v.get('a')} -> {v.get('b')}") for k, v in self.configuration_diff.items()
+            ]
+            extra_html = html_kv_strip("Configuration diff", cfg_items)
+
+        return html_result_card(
+            title="Paired Comparison (b - a)",
+            subtitle=f"a: {dict(self.a)} vs b: {dict(self.b)} · {self.arm_a.describe()}",
+            badges=badges,
+            table_html=dataframe_to_html(df[cols], svg_bars=svg_bars),
+            extra_html=extra_html,
+            warnings=self.warnings,
+            notes=self.notes,
+        )
 
     def to_frame(self) -> pd.DataFrame:
         """One row per estimate: each arm's alpha and the difference interval."""
@@ -978,6 +1276,74 @@ class JackknifeResult:
             row["standard_error"] = self.standard_errors[name]
             rows.append(row)
         return pd.DataFrame(rows)
+
+    def __repr__(self) -> str:
+        parts: list[tuple[str, Any]] = [
+            ("design", self.design),
+            ("measurement", self.measurement),
+            ("coders", self.n_coders),
+            ("confidence", self.confidence),
+        ]
+        primary_name = (
+            "as_missing" if "as_missing" in self.intervals else next(iter(self.intervals), None)
+        )
+        if primary_name is not None:
+            iv = self.intervals[primary_name]
+            parts.extend(
+                [
+                    ("point", iv.point),
+                    ("se", self.standard_errors.get(primary_name, math.nan)),
+                ]
+            )
+        return short_repr("JackknifeResult", parts)
+
+    def _repr_html_(self) -> str:
+        df = self.to_frame()
+        cols = [
+            c for c in ("estimate", "point", "low", "high", "standard_error") if c in df.columns
+        ]
+        ivs = list(self.intervals.values())
+        vmin, vmax = interval_bounds(
+            [i.point for i in ivs],
+            [i.low for i in ivs],
+            [i.high for i in ivs],
+            default=(-1.0, 1.0),
+        )
+        svg_bars = {
+            idx: svg_interval_bar(iv.point, iv.low, iv.high, vmin=vmin, vmax=vmax)
+            for idx, iv in enumerate(ivs)
+        }
+        extra_html = ""
+        first = "as_missing" if "as_missing" in self.intervals else next(iter(self.intervals), None)
+        if first is not None and not self.influence.empty:
+            table = self.influence[self.influence["estimate"] == first]
+            if not table.empty:
+                ranked = table.reindex(table["influence"].abs().sort_values(ascending=False).index)
+                inf_cols = [
+                    c
+                    for c in ("coder", "units_rated", "alpha_without", "influence")
+                    if c in ranked.columns
+                ]
+                extra_html = html_section(
+                    f"Coder influence ({first})",
+                    dataframe_to_html(ranked[inf_cols], max_rows=10),
+                )
+        return html_result_card(
+            title="Coder Jackknife",
+            subtitle=(
+                f"leave-one-coder-out ({self.n_coders} coders) · {self.confidence:.0%} t-interval"
+            ),
+            badges=[
+                ("design", self.design),
+                ("measurement", self.measurement),
+                ("coders", str(self.n_coders)),
+                ("confidence", f"{self.confidence:.0%}"),
+            ],
+            table_html=dataframe_to_html(df[cols], svg_bars=svg_bars),
+            extra_html=extra_html,
+            warnings=self.warnings,
+            notes=self.notes,
+        )
 
     def tables(self) -> dict[str, pd.DataFrame]:
         """Tidy tables: ``intervals`` and ``influence``."""

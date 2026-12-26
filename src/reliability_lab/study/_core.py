@@ -15,7 +15,7 @@ import platform
 import warnings
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -25,6 +25,7 @@ from scipy import sparse
 
 from reliability_lab._sample import EstimateInput, StudySample
 from reliability_lab._version import __version__
+from reliability_lab.alignment import AlignmentResult, run_alignment
 from reliability_lab.alpha import (
     AlphaComputation,
     Distance,
@@ -38,8 +39,10 @@ from reliability_lab.design import (
     SINGLE_CONFIGURATION,
     CoderSpec,
     Design,
+    alignment_coder_labels,
     check_design,
     configuration_masks,
+    resolve_alignment_llm_coders,
 )
 from reliability_lab.exceptions import (
     CategorySkewWarning,
@@ -124,13 +127,20 @@ class ReliabilityStudy:
         values. Circular distances need the circumference U (24 for hours, 360 for
         degrees), so the string ``"circular"`` is refused.
     values:
-        The legal values. For ordinal data their order is the scale order. The
-        domain is always declared: pass ``ratings.observed_values()`` to declare the
-        observed values explicitly.
+        The legal values, or ``"observed"`` to resolve via
+        ``ratings.observed_values()``. For ordinal data their order is the scale
+        order.
     coders:
         Which fields identify a coder, as a :class:`CoderSpec` or field names.
+        Optional when ``design="human_llm_alignment"`` (defaults to
+        ``["model_id", "condition_id"]`` when ``condition_id`` is present on all
+        LLM rows, else ``"model_id"``).
     design:
         A :class:`Design` label: what the coders are, and so what alpha measures.
+    consensus:
+        Optional human consensus ``rater_id`` label, valid only when
+        ``design="human_llm_alignment"``. Separated from individual human coders
+        so human-vs-consensus is never pooled or reported.
     missing_policies:
         How parse and provider errors are treated. ``"as_missing"`` (always
         required) drops them. ``"as_category"`` (nominal only) makes them one extra
@@ -162,9 +172,10 @@ class ReliabilityStudy:
         ratings: RatingFrame,
         *,
         measurement: str | Distance,
-        values: Sequence[Any],
-        coders: CoderSpec | str | Sequence[str],
+        values: Sequence[Any] | Literal["observed"],
+        coders: CoderSpec | str | Sequence[str] | None = None,
         design: Design | str,
+        consensus: Any = None,
         missing_policies: Sequence[MissingPolicy] | None = None,
         abstain_as: Any = None,
         inapplicable_as: Any = None,
@@ -190,23 +201,54 @@ class ReliabilityStudy:
         self._split_notes: tuple[str, ...] = ()
 
         self._distance = _resolve_distance(measurement)
-        self._values = _resolve_domain(values, self._distance)
+        resolved_values: Sequence[Any] = (
+            ratings.observed_values()
+            if isinstance(values, str) and values == "observed"
+            else values
+        )
+        self._values = _resolve_domain(resolved_values, self._distance)
         # Validate the distance against the domain now rather than at alpha().
         self._distance.matrix(self._values, np.ones(len(self._values)))
         size_message = check_domain_size(len(self._values))
         if size_message:
             self._warnings.append(emit(DomainSizeWarning, size_message, stacklevel=2))
-        self._coders = coders if isinstance(coders, CoderSpec) else CoderSpec(coders)
         self._design = _resolve_design(design)
 
         # Every attempt stays in self._ratings; estimation uses the counted attempt
         # of each (unit, coder), selected by the retries declaration.
-        attempt_labels = self._coders.labels(ratings)
-        kept, self._n_retried = _resolve_retries(ratings, attempt_labels, retries)
-        self._kept = kept
-        resolved = ratings if kept is None else ratings._subset(kept)
-        coder_labels = attempt_labels if kept is None else attempt_labels[kept]
-        check = check_design(self._design, resolved, self._coders, coder_labels)
+        if self._design is Design.HUMAN_LLM_ALIGNMENT:
+            coders_or_none: CoderSpec | None = (
+                None
+                if coders is None
+                else (coders if isinstance(coders, CoderSpec) else CoderSpec(coders))
+            )
+            self._consensus = consensus
+            self._alignment_coders: CoderSpec | None = coders_or_none
+            self._coders = resolve_alignment_llm_coders(ratings, coders_or_none)
+            attempt_labels, _, _, _ = alignment_coder_labels(
+                ratings, coders_or_none, consensus=consensus
+            )
+            kept, self._n_retried = _resolve_retries(ratings, attempt_labels, retries)
+            self._kept = kept
+            resolved = ratings if kept is None else ratings._subset(kept)
+            coder_labels = attempt_labels if kept is None else attempt_labels[kept]
+            check = check_design(
+                self._design, resolved, self._coders, coder_labels, consensus=consensus
+            )
+        else:
+            if coders is None:
+                raise DesignError("coders is required for this design")
+            if consensus is not None:
+                raise DesignError("consensus is only valid with design='human_llm_alignment'")
+            self._consensus = None
+            self._alignment_coders = None
+            self._coders = coders if isinstance(coders, CoderSpec) else CoderSpec(coders)
+            attempt_labels = self._coders.labels(ratings)
+            kept, self._n_retried = _resolve_retries(ratings, attempt_labels, retries)
+            self._kept = kept
+            resolved = ratings if kept is None else ratings._subset(kept)
+            coder_labels = attempt_labels if kept is None else attempt_labels[kept]
+            check = check_design(self._design, resolved, self._coders, coder_labels)
         for category, message in check.warnings:
             self._warnings.append(emit(category, message, stacklevel=2))
         self._notes = check.notes
@@ -286,6 +328,10 @@ class ReliabilityStudy:
     @property
     def design(self) -> Design:
         return self._design
+
+    @property
+    def consensus(self) -> Any:
+        return self._consensus
 
     @property
     def missing_policies(self) -> tuple[str, ...]:
@@ -389,6 +435,13 @@ class ReliabilityStudy:
 
     # -- estimation ---------------------------------------------------------------
 
+    def _refuse_pooled_alignment(self, method: str) -> None:
+        if self._design is Design.HUMAN_LLM_ALIGNMENT:
+            raise DesignError(
+                f"human_llm_alignment does not pool human and LLM ratings into a single {method}; "
+                "call study.alignment() instead"
+            )
+
     def alpha(self) -> AlphaResult:
         """Alpha under every declared missing-data policy, with diagnostics.
 
@@ -397,6 +450,7 @@ class ReliabilityStudy:
         design (repeatability, prompt or order robustness) holds several judge
         configurations: such a study can only be compared, arm by arm.
         """
+        self._refuse_pooled_alignment("alpha")
         if len(self._configurations) > 1:
             keys = SINGLE_CONFIGURATION[self._design]
             raise DesignError(
@@ -506,6 +560,12 @@ class ReliabilityStudy:
             ),
         )
 
+    def alignment(self) -> AlignmentResult:
+        """Evaluate human-LLM alignment without pooling human and LLM ratings."""
+        if self._design is not Design.HUMAN_LLM_ALIGNMENT:
+            raise DesignError("alignment() requires design='human_llm_alignment'")
+        return run_alignment(self)
+
     def gwet(
         self,
         *,
@@ -513,6 +573,7 @@ class ReliabilityStudy:
         confidence: float = 0.95,
     ) -> GwetResult:
         """Compute Gwet's AC1 (nominal) or AC2 (weighted) across all missing-data policies."""
+        self._refuse_pooled_alignment("gwet")
         return run_gwet(self, weights=weights, confidence=confidence)
 
     def kappa(
@@ -523,6 +584,7 @@ class ReliabilityStudy:
         confidence: float = 0.95,
     ) -> KappaResult:
         """Compute Conger's, Fleiss's, or Cohen's kappa across all missing-data policies."""
+        self._refuse_pooled_alignment("kappa")
         return run_kappa(self, variant=variant, weights=weights, confidence=confidence)
 
     def icc(
@@ -535,6 +597,7 @@ class ReliabilityStudy:
         complete_case: bool = False,
     ) -> ICCResult:
         """Compute Intraclass Correlation Coefficient (ICC) across all missing-data policies."""
+        self._refuse_pooled_alignment("icc")
         return run_icc(
             self,
             model=model,
@@ -551,6 +614,7 @@ class ReliabilityStudy:
         complete_case: bool = False,
     ) -> GTheoryResult:
         """Compute Generalizability Theory variance components and D-study projections."""
+        self._refuse_pooled_alignment("g_theory")
         return run_g_theory(self, k=k, complete_case=complete_case)
 
     def compare(
@@ -704,8 +768,13 @@ class ReliabilityStudy:
                 self._ratings._subset(mask),
                 measurement=self._distance,
                 values=self._values,
-                coders=self._coders,
+                coders=(
+                    self._alignment_coders
+                    if self._design is Design.HUMAN_LLM_ALIGNMENT
+                    else self._coders
+                ),
                 design=self._design,
+                consensus=self._consensus,
                 missing_policies=self._policies,  # type: ignore[arg-type]
                 abstain_as=self._abstain_as,
                 inapplicable_as=self._inapplicable_as,
@@ -844,6 +913,18 @@ class ReliabilityStudy:
                 "units_fingerprint": manifest.units_fingerprint,
                 "manifest_created_at": manifest.created_at,
             }
+        declarations: dict[str, Any] = {
+            "measurement": self._distance.name,
+            "values": list(self._values),
+            "coders": list(self._coders.by),
+            "design": self._design.value,
+            "missing_policies": list(self._policies),
+            "abstain_as": self._abstain_as,
+            "inapplicable_as": self._inapplicable_as,
+            "retries": self._retries,
+        }
+        if self._design is Design.HUMAN_LLM_ALIGNMENT:
+            declarations["consensus"] = self._consensus
         return Provenance(
             versions={
                 "reliability_lab": __version__,
@@ -856,16 +937,7 @@ class ReliabilityStudy:
             created_at=datetime.now(UTC).isoformat(timespec="seconds"),
             ratings_fingerprint=ratings.fingerprint(),
             n_rows=len(ratings),
-            declarations={
-                "measurement": self._distance.name,
-                "values": list(self._values),
-                "coders": list(self._coders.by),
-                "design": self._design.value,
-                "missing_policies": list(self._policies),
-                "abstain_as": self._abstain_as,
-                "inapplicable_as": self._inapplicable_as,
-                "retries": self._retries,
-            },
+            declarations=declarations,
             split=split,
             gaps=tuple(gaps),
             trace=None if self._trace is None else self._trace.to_dict(self._conditions()),

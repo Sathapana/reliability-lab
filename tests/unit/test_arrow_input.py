@@ -189,10 +189,16 @@ def test_pandas_frames_do_not_go_through_pyarrow(monkeypatch: pytest.MonkeyPatch
     TraceSidecar.from_frame(pd.DataFrame(trace_columns()), **TRACE_COLUMNS)
 
 
-@pytest.mark.parametrize("bad", [[{"item": "u1"}], np.zeros((2, 2)), "ratings.csv"])
+@pytest.mark.parametrize("bad", [[1, 2, 3], np.zeros((2, 2)), "ratings.csv"])
 def test_other_inputs_are_refused(bad: Any) -> None:
     with pytest.raises(TypeError, match="pandas DataFrame or an Arrow table"):
         RatingFrame.from_long(bad, unit="item", rater="judge", value="score")
+    with pytest.raises(TypeError, match="pandas DataFrame or an Arrow table"):
+        TraceSidecar.from_frame(bad, condition="prompt")
+
+
+def test_trace_sidecar_refuses_record_lists() -> None:
+    bad: Any = [{"item": "u1"}]
     with pytest.raises(TypeError, match="pandas DataFrame or an Arrow table"):
         TraceSidecar.from_frame(bad, condition="prompt")
 

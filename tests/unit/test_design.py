@@ -83,11 +83,14 @@ def test_unknown_and_future_designs() -> None:
         ReliabilityStudy(
             human(), measurement="nominal", values=[1, 2], coders="rater_id", design="x"
         )
-    for design in ("human_llm_alignment", "configuration_change"):
-        with pytest.raises(NotImplementedError):
-            ReliabilityStudy(
-                human(), measurement="nominal", values=[1, 2], coders="rater_id", design=design
-            )
+    with pytest.raises(DesignError, match="needs LLM rows"):
+        ReliabilityStudy(
+            human(),
+            measurement="nominal",
+            values=[1, 2],
+            coders="rater_id",
+            design="human_llm_alignment",
+        )
     with pytest.raises(NotImplementedError, match=r"study\.compare"):
         ReliabilityStudy(
             human(),
@@ -119,7 +122,7 @@ def test_mixed_human_and_llm_rows_are_refused() -> None:
     ratings = RatingFrame.from_long(
         df, unit="unit", rater="who", value="v", model_id="model", condition_id="cond"
     )
-    with pytest.raises(DesignError, match=r"v1\.0"):
+    with pytest.raises(DesignError, match="human_llm_alignment"):
         ReliabilityStudy(
             ratings, measurement="nominal", values=[1, 2], coders="rater_id", design="human_panel"
         )
