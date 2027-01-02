@@ -41,6 +41,8 @@ GUESSES = {
 VALID_DESIGNS = ("human_panel", "inter_model", "human_llm_alignment")
 
 _TABLE: pd.DataFrame | None = None
+# The pandas call that reads the loaded file, for the Python code the page shows.
+_LOADER = "pd.read_csv({name})"
 
 
 class UserError(Exception):
@@ -65,9 +67,13 @@ def _finite(x: Any) -> float | None:
     return None if not math.isfinite(val) else val
 
 
-def _frame(df: pd.DataFrame, digits: int = 4) -> dict[str, Any]:
-    """A table as {columns, rows}, with NaN as null and numbers rounded."""
-    split = json.loads(df.round(digits).to_json(orient="split", index=False))
+def _frame(df: pd.DataFrame) -> dict[str, Any]:
+    """A table as {columns, rows}, with NaN as null.
+
+    Numbers keep ten decimals: the page rounds once, for display, so the same
+    quantity reads the same in the headline, the plot and the tables.
+    """
+    split = json.loads(df.to_json(orient="split", index=False, double_precision=10))
     return {"columns": [str(c) for c in split["columns"]], "rows": split["data"]}
 
 
@@ -137,16 +143,22 @@ def _parse_values(tokens: list[str], observed: list[Any]) -> list[Any]:
     return out
 
 
-def _read(path: str) -> pd.DataFrame:
+def _read(path: str) -> tuple[pd.DataFrame, str]:
+    """The table, and the pandas call that reads it (a template taking ``name``)."""
     suffix = Path(path).suffix.lower()
     if suffix in (".tsv", ".tab"):
-        df = pd.read_csv(path, sep="\t")
+        df, loader = pd.read_csv(path, sep="\t"), 'pd.read_csv({name}, sep="\\t")'
     elif suffix in (".jsonl", ".ndjson"):
-        df = pd.read_json(path, lines=True)
+        df, loader = pd.read_json(path, lines=True), "pd.read_json({name}, lines=True)"
     elif suffix == ".json":
-        df = pd.read_json(path)
+        df, loader = pd.read_json(path), "pd.read_json({name})"
     else:
         df = pd.read_csv(path, sep=None, engine="python")
+        header = Path(path).read_text(encoding="utf-8-sig").split("\n", 1)[0]
+        comma = header.count(",") == len(df.columns) - 1
+        loader = (
+            "pd.read_csv({name})" if comma else 'pd.read_csv({name}, sep=None, engine="python")'
+        )
     if df.empty:
         raise UserError("The table is empty.")
     if len(df) > MAX_ROWS:
@@ -157,7 +169,56 @@ def _read(path: str) -> pd.DataFrame:
         s = df[col]
         if pd.api.types.is_float_dtype(s) and s.notna().any() and (s.dropna() % 1 == 0).all():
             df[col] = s.astype("Int64").astype(object).where(s.notna(), None)
-    return df
+    return df, loader
+
+
+def _plain(value: Any) -> Any:
+    """A numpy scalar as a Python one, so code shows ``1`` and not ``np.int64(1)``."""
+    return value.item() if hasattr(value, "item") else value
+
+
+def _ranked_units(per_unit: pd.DataFrame) -> pd.DataFrame:
+    """Units with any disagreement, largest first, each with its share of the total."""
+    total = float(per_unit["d_o_contribution"].sum())
+    ranked = per_unit[per_unit["d_o_contribution"] > 0].sort_values(
+        "d_o_contribution", ascending=False
+    )
+    ranked.insert(1, "share_of_disagreement", ranked["d_o_contribution"] / (total or 1.0))
+    return ranked.head(25)
+
+
+def _python_code(
+    *,
+    file_name: str,
+    columns: dict[str, str | None],
+    study: dict[str, Any],
+    bootstrap: dict[str, Any] | None,
+) -> str:
+    """A script that repeats this run with the library outside the browser."""
+
+    def arguments(values: dict[str, Any]) -> str:
+        return "".join(f"    {k}={v!r},\n" for k, v in values.items() if v is not None)
+
+    # An alignment study declares its coders itself.
+    by = {"human_panel": "rater_id", "inter_model": "model_id"}.get(study["design"])
+    coders = f"    coders=rl.CoderSpec(by={by!r}),\n" if by else ""
+    method = "alpha" if by else "alignment"
+    code = (
+        f'# pip install "reliability-lab=={__version__}"\n'
+        "import pandas as pd\n"
+        "import reliability_lab as rl\n\n"
+        f"df = {_LOADER.format(name=repr(file_name))}\n"
+        f"ratings = rl.RatingFrame.from_long(\n    df,\n{arguments(columns)})\n"
+        f"study = rl.ReliabilityStudy(\n    ratings,\n{arguments(study)}{coders})\n"
+        f"result = study.{method}()\n"
+        "print(result.summary())\n"
+    )
+    if bootstrap is not None:
+        code += (
+            f"\nintervals = result.bootstrap(\n{arguments(bootstrap)})\n"
+            "print(intervals.summary())\n"
+        )
+    return code
 
 
 def _interval_payload(iv: Any) -> dict[str, Any] | None:
@@ -233,14 +294,14 @@ def _alignment_coverage(
 
 def inspect_table(path: str) -> str:
     """Load a table, keep it for ``run``, and suggest a column mapping."""
-    global _TABLE
+    global _TABLE, _LOADER
     try:
-        df = _read(path)
+        df, loader = _read(path)
     except UserError as exc:
         return _error(str(exc))
     except Exception as exc:  # pandas parser errors come in many types
         return _error(f"Could not read the file: {exc}")
-    _TABLE = df
+    _TABLE, _LOADER = df, loader
     cols = list(df.columns)
     guesses = {f: _guess(cols, f) for f in GUESSES}
     design, consensus = _detect_design(df, guesses)
@@ -326,7 +387,7 @@ def _run(p: dict[str, Any]) -> dict[str, Any]:
             condition_id=condition_id,
         )
         if design == "human_llm_alignment":
-            return _run_alignment(
+            out = _run_alignment(
                 ratings=ratings,
                 measurement=measurement,
                 values=values,
@@ -338,18 +399,45 @@ def _run(p: dict[str, Any]) -> dict[str, Any]:
                 n_resamples=n_resamples,
                 seed=seed,
             )
-        return _run_alpha(
-            ratings=ratings,
-            design=design,
-            measurement=measurement,
-            values=values,
-            declared=declared,
-            scheme=scheme,
-            method=method,
-            on_undefined=on_undefined,
-            n_resamples=n_resamples,
-            seed=seed,
-        )
+        else:
+            out = _run_alpha(
+                ratings=ratings,
+                design=design,
+                measurement=measurement,
+                values=values,
+                declared=declared,
+                scheme=scheme,
+                method=method,
+                on_undefined=on_undefined,
+                n_resamples=n_resamples,
+                seed=seed,
+            )
+
+    boot_args: dict[str, Any] = {"n_resamples": n_resamples, "method": method}
+    if design != "human_llm_alignment":
+        boot_args["scheme"] = scheme
+    if on_undefined != "nan":
+        boot_args["on_undefined"] = on_undefined
+    out["python_code"] = _python_code(
+        file_name=str(p.get("file_name") or "ratings.csv"),
+        columns={
+            "unit": unit,
+            "rater": rater,
+            "value": value,
+            "status": status,
+            "model_id": model_id,
+            "condition_id": condition_id,
+        },
+        study={
+            "measurement": measurement,
+            "values": [_plain(v) for v in values],
+            "design": design,
+            "consensus": consensus if design == "human_llm_alignment" else None,
+            **{k: _plain(v) for k, v in declared.items()},
+        },
+        bootstrap=None if scheme == "none" else {**boot_args, "random_state": seed},
+    )
+    return out
 
 
 def _run_alignment(
@@ -468,9 +556,7 @@ def _run_alignment(
         }
 
     per_unit = (
-        res.human_alpha["as_missing"]
-        .per_unit.sort_values("d_o_contribution", ascending=False)
-        .head(25)
+        _ranked_units(res.human_alpha["as_missing"].per_unit)
         if res.human_alpha is not None
         else res.llm_human_pairs
     )
@@ -590,7 +676,7 @@ def _run_alpha(
     estimates = result.summary_frame(boot).drop(
         columns=["n_imputed", "n_unanchored"], errors="ignore"
     )
-    per_unit = est.per_unit.sort_values("d_o_contribution", ascending=False).head(25)
+    per_unit = _ranked_units(est.per_unit)
     influence = (
         jack.influence[jack.influence["estimate"] == "as_missing"].drop(columns="estimate")
         if jack is not None

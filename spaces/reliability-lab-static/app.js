@@ -10,7 +10,7 @@ const NUMERIC = /^-?\d+(\.\d+)?(e-?\d+)?$/i;
 
 // ------------------------------------------------------------------ worker
 
-const worker = new Worker("worker.js?v=250a5dd5ae", { type: "module" });
+const worker = new Worker("worker.js?v=36662bad17", { type: "module" });
 const pending = new Map();
 let nextId = 1;
 let engineReady = false;
@@ -106,9 +106,19 @@ function fmtSigned(x, digits = 3) {
   return String(x);
 }
 
-function renderTable(target, frame) {
+function renderTable(target, frame, emptyText = "Nothing to show.") {
   target.replaceChildren();
   if (!frame) return;
+  if (!frame.rows.length) {
+    target.append(el("p", { class: "table-empty muted" }, emptyText));
+    return;
+  }
+  // A column with nothing in any row only pushes the others off screen.
+  const kept = frame.columns.map((_, j) => j).filter((j) => frame.rows.some((r) => r[j] !== null));
+  frame = {
+    columns: kept.map((j) => frame.columns[j]),
+    rows: frame.rows.map((r) => kept.map((j) => r[j])),
+  };
   const numeric = frame.columns.map((_, j) =>
     frame.rows.every((r) => r[j] === null || typeof r[j] === "number"));
   // Counts stay whole; a column with any fraction gets four decimals throughout.
@@ -130,11 +140,11 @@ function renderMatrix(title, rowLabels, colLabels, matrix, digits = 1) {
     ...row.map((x) => {
       const share = x / max;
       const td = el("td", { class: "cell" }, digits === 0 ? String(Math.round(x)) : x.toFixed(digits));
-      td.style.background = `rgba(var(--heat), ${(0.08 + 0.72 * share).toFixed(3)})`;
-      if (share > 0.55) td.style.color = "var(--heat-text)";
+      // Capped so the text colour stays readable on the darkest cell in both themes.
+      td.style.background = `rgba(var(--heat), ${(0.06 + 0.49 * share).toFixed(3)})`;
       return td;
     })));
-  return el("div", { class: "matrix" }, el("h4", {}, title),
+  return el("div", { class: "matrix" }, el("h3", { class: "sub" }, title),
     el("table", {}, el("thead", {}, head), el("tbody", {}, ...rows)));
 }
 
@@ -185,26 +195,33 @@ function syncControls() {
   }
   methodSel.disabled = schemeSel.value === "none";
 
-  const btn = $("run");
-  if (!btn.disabled) {
-    btn.textContent = isAlignment ? "Compute alignment" : "Compute alpha";
-  }
+  if (!running) $("run").textContent = isAlignment ? "Compute alignment" : "Compute alpha";
 }
 
 // ------------------------------------------------------------------ loading
 
+let tableName = "";
+let running = false;
+let lastRun = null; // the settings behind the results on the page
+let latestLoad = 0;
+
+// Returns whether the table is ready to run: false on an error, or when another
+// table was picked while this one waited for Python.
 async function loadTable(name, bytes, measurement) {
+  const load = ++latestLoad;
   showError("");
   setBusy(engineReady
     ? `Opening ${name}…`
     : `Opening ${name} as soon as Python has loaded (${$("engine-text").textContent})`);
   const ext = (name.match(/\.[^.]+$/) || [".csv"])[0].toLowerCase();
   const res = await call("inspect", { ext, bytes });
+  if (load !== latestLoad) return false;
   if (!res.ok) {
     setBusy("");
     showError(res.error);
-    return;
+    return false;
   }
+  tableName = name;
   setBusy(`${name} · ${res.n_rows.toLocaleString()} rows`);
   lastRun = null;
   $("run-status").textContent = "";
@@ -222,10 +239,13 @@ async function loadTable(name, bytes, measurement) {
   $("measurement").value = measurement || guessMeasurement(res.values);
   $("mapping").disabled = false;
   $("settings").disabled = false;
+  $("run").disabled = running;
   syncControls();
   $("output").hidden = true;
   $("empty").hidden = false;
+  $("start").hidden = true;
   renderTable($("preview"), res.preview);
+  return true;
 }
 
 async function refreshValues() {
@@ -261,7 +281,7 @@ document.querySelectorAll("[data-example]").forEach((button) => {
       return;
     }
     const bytes = new TextEncoder().encode(text).buffer;
-    await loadTable(ex.name, bytes, ex.measurement);
+    if (await loadTable(ex.name, bytes, ex.measurement)) await compute();
   });
 });
 
@@ -269,6 +289,152 @@ $("value").addEventListener("change", refreshValues);
 $("status").addEventListener("change", refreshValues);
 $("design").addEventListener("change", syncControls);
 $("scheme").addEventListener("change", syncControls);
+
+// ------------------------------------------------------------------ reading and plot
+
+// Rows of a {columns, rows} frame as objects.
+function records(frame) {
+  return frame.rows.map((row) => Object.fromEntries(frame.columns.map((c, j) => [c, row[j]])));
+}
+
+const isNum = (x) => typeof x === "number";
+const POLICY_NAMES = {
+  as_missing: "failed attempts as missing",
+  as_category: "failed attempts as their own category",
+  sensitivity_pessimistic: "pessimistic for failed attempts",
+  sensitivity_optimistic: "optimistic for failed attempts",
+};
+const policyName = (name) => POLICY_NAMES[name] ?? name;
+
+// Which side of zero a paired interval for the gap lies on; null without an interval.
+function gapSide(row) {
+  if (!isNum(row.gap_low) || !isNum(row.gap_high)) return null;
+  if (row.gap_high < 0) return "below";
+  return row.gap_low > 0 ? "above" : "includes";
+}
+
+function alignmentReading(r) {
+  const pct = r.summary.interval ? Math.round(r.summary.interval.confidence * 100) : null;
+  const rows = records(r.estimates);
+  const lines = [];
+  for (const row of rows.filter((x) => x.estimate === "as_missing").slice(0, 4)) {
+    const side = gapSide(row);
+    if (side === null) continue;
+    const who = row.llm_coder;
+    lines.push({
+      below: `${who} agrees with the humans less than they agree with each other: the paired ${pct}% interval for the gap is below zero.`,
+      above: `${who} agrees with the humans more than they agree with each other: the paired ${pct}% interval for the gap is above zero.`,
+      includes: `This sample does not show whether ${who} agrees with the humans less or more than they agree with each other: the paired ${pct}% interval for the gap includes zero. That is not evidence that the two are equal.`,
+    }[side]);
+    const moved = rows.filter((x) => x.llm_coder === who && x.estimate !== "as_missing"
+      && gapSide(x) !== null && gapSide(x) !== side);
+    if (moved.length) {
+      lines.push(`The answer depends on how failed attempts are treated. ${moved.map((x) =>
+        `Under ${x.estimate} the interval is ${fmtSigned(x.gap_low)} to ${fmtSigned(x.gap_high)}${{ below: ", below zero", above: ", above zero", includes: ", which includes zero" }[gapSide(x)]}.`).join(" ")}`);
+    }
+  }
+  return lines;
+}
+
+function alphaReading(r) {
+  const iv = r.summary.interval;
+  const lines = [];
+  if (iv && isNum(iv.low) && isNum(iv.high)) {
+    const pct = Math.round(iv.confidence * 100);
+    const inside = [0.667, 0.8].filter((c) => iv.low < c && iv.high >= c).map((c) => c.toFixed(3));
+    if (inside.length) {
+      lines.push(`The ${pct}% interval includes ${inside.join(" and ")}, so this sample does not settle which side of ${inside.length > 1 ? "them" : "it"} alpha is on.`);
+    } else if (iv.low >= 0.8) {
+      lines.push(`The whole ${pct}% interval is at or above 0.800, the customary level for relying on the data.`);
+    } else if (iv.high < 0.667) {
+      lines.push(`The whole ${pct}% interval is below 0.667, the customary minimum for even tentative conclusions.`);
+    } else {
+      lines.push(`The whole ${pct}% interval is between 0.667 and 0.800, the customary range for tentative conclusions only.`);
+    }
+  }
+  const alphas = records(r.estimates).map((x) => x.alpha).filter(isNum);
+  const [low, high] = [Math.min(...alphas), Math.max(...alphas)];
+  if (alphas.length > 1 && fmt(low) !== fmt(high)) {
+    lines.push(`Depending on how failed attempts are treated, alpha is between ${fmt(low)} and ${fmt(high)}.`);
+  }
+  return lines;
+}
+
+function renderReading(lines) {
+  $("reading").replaceChildren(...lines.map((t) => el("p", {}, t)));
+}
+
+function alignmentPlot(r) {
+  const s = r.summary;
+  const rows = [];
+  const human = s.interval?.human_pairwise;
+  if (isNum(s.alpha_human_human)) {
+    rows.push({ label: "Humans with each other", point: s.alpha_human_human, low: human?.low, high: human?.high, reference: true });
+  }
+  for (const x of records(r.estimates).filter((e) => e.estimate === "as_missing" && isNum(e.alpha_llm_human))) {
+    rows.push({ label: `${x.llm_coder} with humans`, point: x.alpha_llm_human, low: x.llm_human_low, high: x.llm_human_high });
+  }
+  for (const x of r.consensus_estimates ? records(r.consensus_estimates) : []) {
+    if (x.estimate === "as_missing" && isNum(x.alpha_consensus)) {
+      rows.push({ label: `${x.llm_coder} with ${s.consensus_coder}`, point: x.alpha_consensus, low: x.low, high: x.high });
+    }
+  }
+  return {
+    rows,
+    cutoffs: [],
+    caption: "Krippendorff's alpha, averaged over pairs of coders, failed attempts as missing. Overlapping intervals do not settle the comparison: the paired gap does.",
+  };
+}
+
+function alphaPlot(r) {
+  const rows = records(r.estimates).filter((x) => isNum(x.alpha))
+    .map((x) => ({ label: policyName(x.estimate), point: x.alpha, low: x.low, high: x.high }));
+  const same = rows.every((x) => ["point", "low", "high"].every((k) => x[k] === rows[0][k]));
+  return {
+    rows: same && rows.length > 1 ? [{ ...rows[0], label: "every missing-data policy" }] : rows,
+    cutoffs: [0.667, 0.8],
+    caption: "Krippendorff's alpha by missing-data policy. Dashed lines: his customary cut-offs, 0.667 for tentative conclusions and 0.800 for relying on the data. They are conventions, not tests.",
+  };
+}
+
+// Point and interval per row on a shared axis that ends at 1, perfect agreement.
+// Every number is also printed beside its row and in the tables below.
+function renderPlot({ rows, cutoffs, caption }) {
+  const figure = $("plot");
+  figure.replaceChildren();
+  if (!rows.length) return;
+  const lowest = Math.min(0.6, ...rows.flatMap((x) => [x.point, x.low]).filter(isNum));
+  const min = Math.max(-1, Math.floor(lowest * 5 - 0.05) / 5);
+  const at = (x) => `${(100 * (Math.max(x, min) - min)) / (1 - min)}%`;
+  const step = 1 - min > 1 ? 0.5 : 0.2;
+  const ticks = [];
+  for (let t = 1; t >= min - 1e-9; t -= step) ticks.push(t);
+  const mark = (cls, styles) => {
+    const node = el("span", { class: cls });
+    Object.assign(node.style, styles);
+    return node;
+  };
+  const body = rows.map((x) => {
+    const hasInterval = isNum(x.low) && isNum(x.high);
+    const track = el("span", { class: "plot-track", "aria-hidden": "true" },
+      ...ticks.map((t) => mark("plot-grid", { left: at(t) })),
+      ...cutoffs.filter((c) => c > min).map((c) => mark("plot-cutoff", { left: at(c) })));
+    if (hasInterval) track.append(mark("plot-bar", { left: at(x.low), width: `calc(${at(x.high)} - ${at(x.low)})` }));
+    track.append(mark("plot-dot", { left: at(x.point) }));
+    return el("div", { class: x.reference ? "plot-row reference" : "plot-row" },
+      el("span", { class: "plot-label" }, x.label), track,
+      el("span", { class: "plot-value" }, el("strong", {}, fmt(x.point)),
+        hasInterval ? ` (${fmt(x.low)} to ${fmt(x.high)})` : ""));
+  });
+  const axis = el("span", { class: "plot-track" }, ...ticks.map((t) => {
+    const tick = mark("plot-tick", { left: at(t) });
+    tick.textContent = (Math.round(t * 10) / 10).toFixed(1);
+    return tick;
+  }));
+  figure.append(...body,
+    el("div", { class: "plot-row plot-axis", "aria-hidden": "true" }, el("span", {}), axis, el("span", {})),
+    el("figcaption", {}, caption));
+}
 
 // ------------------------------------------------------------------ analysis
 
@@ -284,7 +450,8 @@ function renderMessages(r, undefinedReason) {
       el("ul", {}, ...r.warnings.map((w) => el("li", {}, el("code", {}, w.category), ` ${w.message}`)))));
   }
   if (r.notes.length) {
-    messages.append(el("div", { class: "note info" },
+    messages.append(el("details", { class: "note info notes" },
+      el("summary", {}, `How this was computed (${r.notes.length} notes)`),
       el("ul", {}, ...r.notes.map((n) => el("li", {}, n)))));
   }
 }
@@ -303,17 +470,10 @@ function renderAlignmentResult(r) {
       ? `${iv.method}→${iv.method_used}`
       : iv.method;
     const parts = [
-      `${pct}% CI `,
+      `${pct}% interval `,
       el("strong", {}, `${fmt(iv.low)} to ${fmt(iv.high)}`),
+      ` · ${iv.scheme}, ${methodLabel}, ${iv.n_resamples.toLocaleString()} resamples`,
     ];
-    if (iv.alignment_gap && (iv.alignment_gap.low !== null || iv.alignment_gap.high !== null)) {
-      parts.push(
-        ` · gap ${fmtSigned(s.alignment_gap)} (${pct}% paired CI `,
-        el("strong", {}, `${fmtSigned(iv.alignment_gap.low)} to ${fmtSigned(iv.alignment_gap.high)}`),
-        ")",
-      );
-    }
-    parts.push(` · ${iv.scheme}, ${methodLabel}, ${iv.n_resamples.toLocaleString()} resamples`);
     $("interval").replaceChildren(el("span", {}, ...parts));
   } else {
     $("interval").textContent = "No interval requested";
@@ -321,14 +481,21 @@ function renderAlignmentResult(r) {
 
   const facts = [];
   if (s.alpha_human_human !== null) facts.push(["Human pairwise", fmt(s.alpha_human_human)]);
-  if (s.alignment_gap !== null) facts.push(["Alignment gap", fmtSigned(s.alignment_gap)]);
+  if (s.alignment_gap !== null) {
+    const gap = iv?.alignment_gap;
+    const range = gap && gap.low !== null && gap.high !== null
+      ? ` (${fmtSigned(gap.low)} to ${fmtSigned(gap.high)})` : "";
+    facts.push(["Alignment gap", el("span", {}, fmtSigned(s.alignment_gap), el("small", {}, range))]);
+  }
   if (s.has_consensus) facts.push(["Consensus alpha", fmt(s.alpha_consensus)]);
   if (s.mean_shift !== null) facts.push(["Mean shift", fmtSigned(s.mean_shift)]);
   facts.push(["Units", s.n_units.toLocaleString()]);
   facts.push(["Humans / LLMs", `${s.n_humans} / ${s.n_llms}`]);
   $("facts").replaceChildren(...facts.map(([k, v]) =>
-    el("div", {}, el("dt", {}, k), el("dd", {}, String(v)))));
+    el("div", {}, el("dt", {}, k), el("dd", {}, v instanceof Node ? v : String(v)))));
 
+  renderReading(alignmentReading(r));
+  renderPlot(alignmentPlot(r));
   renderMessages(r, null);
 
   $("tab-estimates").textContent = "Alignment";
@@ -338,7 +505,7 @@ function renderAlignmentResult(r) {
   $("tab-coincidence").textContent = "Confusion";
 
   $("hint-estimates").textContent = "Averaged 2-coder LLM–human alpha compared against the human pairwise baseline (alignment_gap = alpha_llm_human − alpha_human_human). Human and LLM ratings are never pooled.";
-  $("hint-units").textContent = "Human panel units ranked by their share of human observed disagreement (d_o_contribution). Adjudicate from the top.";
+  $("hint-units").textContent = "Human panel units ranked by their share of human observed disagreement (share_of_disagreement). Adjudicate from the top.";
   $("hint-coverage").textContent = "Per coder across human, consensus, and LLM roles: how many units each rated, and how attempts ended.";
   $("hint-influence").textContent = "Per-pair 2-coder alpha between each LLM judge and each individual human coder, alongside human–human pairs.";
   $("hint-coincidence").textContent = "Status-aware confusion matrices: rows are observed reference ratings; columns are LLM outcomes, including abstentions and errors.";
@@ -353,7 +520,7 @@ function renderAlignmentResult(r) {
     $("t-consensus-wrap").hidden = true;
   }
 
-  renderTable($("t-units"), r.per_unit);
+  renderTable($("t-units"), r.per_unit, "The coders agree on every unit they share: nothing to adjudicate.");
   renderTable($("t-coverage"), r.coverage);
   renderTable($("t-influence"), r.influence);
   if (r.human_pairs) {
@@ -394,8 +561,10 @@ function renderAlphaResult(r) {
     ["Coding density", fmt(s.coding_density, 2)], ["Observed agreement", fmt(s.observed_agreement)],
   ];
   $("facts").replaceChildren(...facts.map(([k, v]) =>
-    el("div", {}, el("dt", {}, k), el("dd", {}, String(v)))));
+    el("div", {}, el("dt", {}, k), el("dd", {}, v instanceof Node ? v : String(v)))));
 
+  renderReading(alphaReading(r));
+  renderPlot(alphaPlot(r));
   renderMessages(r, s.undefined_reason);
 
   $("tab-estimates").textContent = "Estimates";
@@ -405,7 +574,7 @@ function renderAlphaResult(r) {
   $("tab-coincidence").textContent = "Coincidences";
 
   $("hint-estimates").innerHTML = "One row per missing-data policy. <code>as_missing</code> treats failed attempts as missing, the classic treatment.";
-  $("hint-units").innerHTML = "Units ranked by their share of the observed disagreement (<code>d_o_contribution</code>). Adjudicate from the top.";
+  $("hint-units").innerHTML = "Units ranked by their share of the observed disagreement (<code>share_of_disagreement</code>). Adjudicate from the top.";
   $("hint-coverage").textContent = "Per coder: how many units they rated, and how their attempts ended.";
   $("hint-influence").textContent = "Leave-one-coder-out jackknife: alpha without each coder. A large positive influence means that coder agrees with the others most.";
   $("hint-coincidence").textContent = "Observed coincidences against those expected by chance. Alpha rises when the observed matrix is heavier on the diagonal than the expected one.";
@@ -416,7 +585,7 @@ function renderAlphaResult(r) {
   $("t-human-pairs-wrap").hidden = true;
 
   renderTable($("t-estimates"), r.estimates);
-  renderTable($("t-units"), r.per_unit);
+  renderTable($("t-units"), r.per_unit, "The coders agree on every unit they share: nothing to adjudicate.");
   renderTable($("t-coverage"), r.coverage);
   if (r.influence) renderTable($("t-influence"), r.influence);
   else $("t-influence").replaceChildren(el("p", { class: "hint" }, "The coder jackknife needs at least 3 coders."));
@@ -436,6 +605,7 @@ function renderResult(r) {
     if (link.href) URL.revokeObjectURL(link.href);
     link.href = URL.createObjectURL(new Blob([text], { type }));
   }
+  $("code").textContent = r.python_code;
   $("empty").hidden = true;
   $("output").hidden = false;
 }
@@ -443,7 +613,7 @@ function renderResult(r) {
 // Each run says so next to the button, since a repeat with the same settings and
 // seed gives the same numbers and would otherwise look like nothing happened.
 let runCount = 0;
-let lastRun = null;
+let lastRunText = "";
 
 function reportRun(params, res) {
   const line = $("run-status");
@@ -470,6 +640,7 @@ function reportRun(params, res) {
   lastRun = key;
   line.className = "run-status";
   line.textContent = text;
+  lastRunText = text;
   const hero = document.querySelector(".hero");
   hero.classList.remove("updated");
   void hero.offsetWidth; // restart the highlight
@@ -480,51 +651,108 @@ function reportRun(params, res) {
   }
 }
 
-$("run").addEventListener("click", async () => {
+function readParams() {
+  return {
+    file_name: tableName,
+    unit: $("unit").value,
+    rater: $("rater").value,
+    value: $("value").value,
+    status: $("status").value || null,
+    model_id: $("model_id").value || null,
+    condition_id: $("condition_id").value || null,
+    design: $("design").value,
+    consensus: $("consensus").value.trim() || null,
+    measurement: $("measurement").value,
+    values: splitValues($("values").value),
+    abstain_as: $("abstain").value,
+    inapplicable_as: $("inapplicable").value,
+    scheme: $("scheme").value,
+    method: $("method").value,
+    n_resamples: Number($("resamples").value) || 1000,
+    seed: Number($("seed").value) || 0,
+  };
+}
+
+async function compute() {
+  if (running) return;
   showError("");
   const button = $("run");
+  const load = latestLoad;
+  let computed = false;
+  running = true;
   button.disabled = true;
+  button.classList.add("working");
   button.textContent = "Computing…";
   setEngine("busy", "Computing…");
   try {
-    const params = {
-      unit: $("unit").value,
-      rater: $("rater").value,
-      value: $("value").value,
-      status: $("status").value || null,
-      model_id: $("model_id").value || null,
-      condition_id: $("condition_id").value || null,
-      design: $("design").value,
-      consensus: $("consensus").value.trim() || null,
-      measurement: $("measurement").value,
-      values: splitValues($("values").value),
-      abstain_as: $("abstain").value,
-      inapplicable_as: $("inapplicable").value,
-      scheme: $("scheme").value,
-      method: $("method").value,
-      n_resamples: Number($("resamples").value) || 1000,
-      seed: Number($("seed").value) || 0,
-    };
+    const params = readParams();
     const res = await call("run", params);
+    if (load !== latestLoad) return; // another table was picked meanwhile
     if (res.ok) renderResult(res);
     else showError(res.error);
     reportRun(params, res);
+    computed = res.ok;
   } finally {
+    running = false;
     button.disabled = false;
+    button.classList.remove("working");
     syncControls();
-    setEngine(engineReady ? "ready" : "", engineReady ? "Python ready" : "Loading…");
+    if (!engineError) setEngine("ready", "Python ready");
+    if (computed) noteStale(); // a setting may have changed during the run
   }
+}
+
+// Says so when the controls no longer match the results on the page.
+function noteStale() {
+  if (running || lastRun === null || $("output").hidden) return;
+  const stale = JSON.stringify(readParams()) !== lastRun;
+  $("output").classList.toggle("stale", stale);
+  $("run-status").className = "run-status";
+  $("run-status").textContent = stale
+    ? "Settings changed: the results are from the previous run. Compute again to update them."
+    : lastRunText;
+}
+
+$("run").addEventListener("click", compute);
+for (const id of ["mapping", "settings"]) {
+  $(id).addEventListener("input", noteStale);
+  $(id).addEventListener("change", noteStale);
+}
+
+$("copy-code").addEventListener("click", async () => {
+  const button = $("copy-code");
+  try {
+    await navigator.clipboard.writeText($("code").textContent);
+    button.textContent = "Copied";
+  } catch {
+    // An embedded page may be denied the clipboard: select the code instead.
+    getSelection().selectAllChildren($("code"));
+    button.textContent = "Selected: press Ctrl+C or ⌘C";
+  }
+  setTimeout(() => { button.textContent = "Copy code"; }, 2500);
 });
 
 // ------------------------------------------------------------------ tabs
 
-document.querySelectorAll('[role="tab"]').forEach((tab) => {
-  tab.addEventListener("click", () => {
-    document.querySelectorAll('[role="tab"]').forEach((t) =>
-      t.setAttribute("aria-selected", String(t === tab)));
-    document.querySelectorAll('[role="tabpanel"]').forEach((p) => {
-      p.hidden = p.dataset.panel !== tab.dataset.tab;
-    });
+const tabs = [...document.querySelectorAll('[role="tab"]')];
+
+function selectTab(tab) {
+  for (const t of tabs) {
+    t.setAttribute("aria-selected", String(t === tab));
+    t.tabIndex = t === tab ? 0 : -1;
+    $(t.getAttribute("aria-controls")).hidden = t !== tab;
+  }
+}
+
+tabs.forEach((tab, i) => {
+  tab.addEventListener("click", () => selectTab(tab));
+  tab.addEventListener("keydown", (e) => {
+    const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    const target = tabs[(next + tabs.length) % tabs.length];
+    selectTab(target);
+    target.focus();
   });
 });
 

@@ -29,4 +29,13 @@ Releases are published by [`.github/workflows/release.yml`](https://github.com/S
 
 The workflow checks that the tag matches the package version, builds the wheel and sdist, and runs `twine check`. It then publishes to TestPyPI and, after your approval, to PyPI.
 
+4. Once the version is on PyPI, update the demo Space, which installs that exact version. Set `LIBRARY` in `spaces/reliability-lab-static/worker.js` and the versions in its `README.md`, regenerate the embedded assets, and upload the folder:
+
+   ```bash
+   python spaces/reliability-lab-static/build_assets.py
+   hf upload SathapanaC/reliability-lab spaces/reliability-lab-static . --repo-type space --exclude "__pycache__/*"
+   ```
+
+   Merging to `main` does not update the Space. Open it afterwards and check that the footer shows the new version.
+
 Pre-releases such as `0.1.0a1` are installed with `pip install --pre reliability-lab`.

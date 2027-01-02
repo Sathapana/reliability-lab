@@ -911,9 +911,9 @@ def test_retries_and_holdout_preserve_alignment() -> None:
     assert any("Retries:" in n for n in res.notes)
 
     # Holdout split preserves consensus and design
-    from sklearn.model_selection import KFold
+    model_selection = pytest.importorskip("sklearn.model_selection")
 
-    dev, test = study.holdout(KFold(n_splits=2))
+    dev, test = study.holdout(model_selection.KFold(n_splits=2))
     assert dev.design is Design.HUMAN_LLM_ALIGNMENT
     assert test.design is Design.HUMAN_LLM_ALIGNMENT
     res_test = test.alignment()
@@ -998,6 +998,12 @@ def test_ergonomic_outputs_terminology_and_html_escaping(tmp_path: Path) -> None
     assert set(boot_tables) == {"intervals", "replicates"}
     assert "p_value_adjusted" in boot_tables["intervals"].columns
 
+    md_res = res.to_markdown(tmp_path / "res.md")
+    md_boot = boot.to_markdown(tmp_path / "boot.md")
+    assert "# Human-LLM Alignment" in md_res
+    assert "# Human-LLM Alignment Bootstrap" in md_boot
+
+    pytest.importorskip("pyarrow")
     out_res = res.to_parquet(tmp_path / "pq_res")
     assert (out_res / "result.json").exists()
     assert (out_res / "summary.parquet").exists()
@@ -1006,8 +1012,3 @@ def test_ergonomic_outputs_terminology_and_html_escaping(tmp_path: Path) -> None
     assert (out_boot / "result.json").exists()
     assert (out_boot / "intervals.parquet").exists()
     assert (out_boot / "replicates.parquet").exists()
-
-    md_res = res.to_markdown(tmp_path / "res.md")
-    md_boot = boot.to_markdown(tmp_path / "boot.md")
-    assert "# Human-LLM Alignment" in md_res
-    assert "# Human-LLM Alignment Bootstrap" in md_boot

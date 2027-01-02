@@ -55,16 +55,19 @@ Upload a long-form ratings table, one row per rating:
 - **Bootstrap intervals**: `units`, `two_way`, or `kalpha` schemes (paired unit bootstrap
   for `human_llm_alignment`), with `percentile` or `bca` (bias-corrected and accelerated,
   with automatic percentile fallback via `on_undefined="percentile"`).
-- **Diagnostics & exports**: units to adjudicate (`d_o_contribution`), per-coder coverage
+- **Reading the result**: an interval plot and a plain-language reading of what the
+  interval does and does not settle, including whether the missing-data policy changes it.
+- **Python code**: every run as a script that gives the same numbers outside the browser.
+- **Diagnostics & exports**: units to adjudicate (`share_of_disagreement`), per-coder coverage
   and error rates, leave-one-coder-out jackknife (or LLM–human pairs breakdown),
   coincidence or status-aware confusion heatmaps, and downloadable JSON and Markdown
   reports.
 
-Three examples are built in:
+Three examples are built in; each loads and runs in one click:
 
 1. **Krippendorff (2011)** — four-observer ordinal table reproducing the published alpha of 0.815.
 2. **Sentiment panel** — simulated three-annotator nominal panel with abstentions and parse errors.
-3. **Human + LLM audit** — 28-unit ordinal table with three humans (`h1`, `h2`, `h3`), an
+3. **Human + LLM audit** — illustrative 28-unit ordinal table with three humans (`h1`, `h2`, `h3`), an
    adjudicated `consensus` row, and `gpt-4o-mini` (`rubric_v1`) with abstentions and parse
    errors to test `human_llm_alignment` in one click.
 

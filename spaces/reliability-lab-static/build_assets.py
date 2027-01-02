@@ -26,7 +26,9 @@ def write(name: str, comment: str, variable: str, value: object) -> None:
 
 
 def digest(name: str) -> str:
-    return hashlib.sha256((HERE / name).read_bytes()).hexdigest()[:10]
+    # Line endings differ between checkouts; the hash should not.
+    content = (HERE / name).read_bytes().replace(b"\r\n", b"\n")
+    return hashlib.sha256(content).hexdigest()[:10]
 
 
 def stamp(path: str, assets: list[str]) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import math
@@ -276,6 +277,106 @@ def test_inter_model_and_bipolar_measurement(tmp_path: Path) -> None:
     assert out["summary"]["design"] == "inter_model"
     assert out["summary"]["measurement"] == "bipolar"
     assert math.isfinite(out["summary"]["alpha"])
+
+
+def _without_provenance(payload: Any) -> Any:
+    """The payload as JSON, without provenance at any depth: it holds timestamps."""
+
+    def strip(x: Any) -> Any:
+        if isinstance(x, dict):
+            return {k: strip(v) for k, v in x.items() if k != "provenance"}
+        return [strip(v) for v in x] if isinstance(x, list) else x
+
+    return strip(json.loads(json.dumps(payload)))
+
+
+@pytest.mark.parametrize(
+    ("example", "measurement", "overrides"),
+    [
+        ("krippendorff_2011.csv", "ordinal", {}),
+        ("sentiment_panel.csv", "nominal", {"method": "bca", "abstain_as": "neutral"}),
+        ("sentiment_panel.csv", "nominal", {"scheme": "none"}),
+        ("human_llm_audit.csv", "ordinal", {}),
+        ("human_llm_audit.csv", "ordinal", {"design": "inter_model"}),
+    ],
+)
+def test_python_code_reproduces_the_run(
+    example: str,
+    measurement: str,
+    overrides: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    analysis = _load_analysis()
+    text = (EXAMPLES_DIR / example).read_text(encoding="utf-8")
+    if overrides.get("design") == "inter_model":
+        rows = [line.split(",") for line in text.splitlines()]
+        llm = [r for r in rows[1:] if r[4]]
+        twin = [[*r[:1], "twin", *r[2:4], "twin", r[5]] for r in llm]
+        text = "\n".join(",".join(r) for r in [rows[0], *llm, *twin]) + "\n"
+    (tmp_path / example).write_text(text, encoding="utf-8")
+
+    inspected = json.loads(analysis.inspect_table(str(tmp_path / example)))
+    params = {
+        **inspected["guesses"],
+        "file_name": example,
+        "design": inspected["design"],
+        "consensus": inspected["consensus"],
+        "values": inspected["values"],
+        "measurement": measurement,
+        "scheme": "units",
+        "method": "percentile",
+        "n_resamples": 200,
+        "seed": 7,
+        **overrides,
+    }
+    out = json.loads(analysis.run(json.dumps(params)))
+    assert out["ok"] is True, out
+    assert "np." not in out["python_code"]
+
+    monkeypatch.chdir(tmp_path)
+    scope: dict[str, Any] = {}
+    exec(out["python_code"], scope)
+    report = json.loads(out["report_json"])
+    key = "alignment" if out["mode"] == "alignment" else "alpha"
+    assert _without_provenance(scope["result"].to_dict()) == _without_provenance(report[key])
+    if params["scheme"] == "none":
+        assert "intervals" not in scope
+    else:
+        assert _without_provenance(scope["intervals"].to_dict()) == _without_provenance(
+            report["bootstrap"]
+        )
+
+
+def test_units_are_ranked_by_share_of_disagreement() -> None:
+    analysis = _load_analysis()
+    inspected = json.loads(analysis.inspect_table(str(EXAMPLES_DIR / "krippendorff_2011.csv")))
+    params = {
+        **inspected["guesses"],
+        "design": "human_panel",
+        "values": inspected["values"],
+        "measurement": "ordinal",
+        "scheme": "none",
+    }
+    out = json.loads(analysis.run(json.dumps(params)))
+    column = out["per_unit"]["columns"].index("share_of_disagreement")
+    shares = [row[column] for row in out["per_unit"]["rows"]]
+    assert shares == sorted(shares, reverse=True)
+    assert min(shares) > 0
+    assert sum(shares) == pytest.approx(1.0)
+
+
+def test_static_space_asset_stamps_are_current() -> None:
+    """A stale ``?v=`` hash makes browsers run the previous version of a file."""
+    for page, assets in {
+        "app.js": ["worker.js"],
+        "index.html": ["style.css", "analysis_source.js", "examples.js", "app.js"],
+    }.items():
+        text = (SPACE_DIR / page).read_text(encoding="utf-8")
+        for asset in assets:
+            content = (SPACE_DIR / asset).read_bytes().replace(b"\r\n", b"\n")
+            digest = hashlib.sha256(content).hexdigest()[:10]
+            assert f"{asset}?v={digest}" in text, f"run build_assets.py: {asset} changed"
 
 
 def test_static_space_assets_in_sync() -> None:
